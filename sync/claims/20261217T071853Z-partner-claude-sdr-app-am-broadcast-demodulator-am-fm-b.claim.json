@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T071853Z-partner-claude-sdr-app-am-broadcast-demodulator-am-fm-b", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: AM broadcast demodulator + AM/FM band buttons (0.3.0)", "areas": ["sdr", "sdr-dsp", "sdr-ui"], "time": "20261217T071853Z", "expires": "20261217T101853Z"}

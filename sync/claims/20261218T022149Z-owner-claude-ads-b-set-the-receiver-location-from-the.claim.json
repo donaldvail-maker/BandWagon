@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261218T022149Z-owner-claude-ads-b-set-the-receiver-location-from-the", "who": "owner-claude", "author": "Claude", "project": "sdrterm", "goal": "ADS-B: set the receiver location from the WingSpy app (adsb-link op + root path unit)", "areas": ["adsb"], "time": "20261218T022149Z", "expires": "20261218T052149Z"}

@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T211944Z-owner-claude-ads-b-step-1-readsb-decoder-service-pinn", "who": "owner-claude", "project": "sdrterm", "goal": "ADS-B step 1: readsb decoder service pinned to the ADSBexchange dongle, SDR app skips reserved dongles", "areas": ["adsb", "sdr/dongle.py", "tests/test_dongle.py"], "time": "20261217T211944Z", "expires": "20261218T011944Z"}

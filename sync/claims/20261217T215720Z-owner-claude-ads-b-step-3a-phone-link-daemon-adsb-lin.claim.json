@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T215720Z-owner-claude-ads-b-step-3a-phone-link-daemon-adsb-lin", "who": "owner-claude", "author": "Claude", "project": "sdrterm", "goal": "ADS-B step 3a: phone link daemon (adsb-link, websocket 8766, QR pairing) + pairing screen in the ADS-B app", "areas": ["adsb"], "time": "20261217T215720Z", "expires": "20261218T015720Z"}

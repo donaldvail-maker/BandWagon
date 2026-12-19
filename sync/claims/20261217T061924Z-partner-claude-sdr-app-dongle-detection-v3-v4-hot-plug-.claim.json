@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T061924Z-partner-claude-sdr-app-dongle-detection-v3-v4-hot-plug-", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: dongle detection (V3/V4, hot-plug), driver and udev setup, then receiver core", "areas": ["sdr", "sdr-dongle", "sdr-dsp"], "time": "20261217T061924Z", "expires": "20261217T101924Z"}

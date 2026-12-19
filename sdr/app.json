@@ -1,0 +1,11 @@
+{
+  "id": "sdr",
+  "name": "BandWagon",
+  "description": "RTL-SDR spectrum, waterfall and demodulation",
+  "exec": "/opt/apps/sdr/sdr-start",
+  "needs": ["display", "usb-sdr"],
+  "user": "bandwagon",
+  "groups": ["plugdev", "video", "input", "render", "audio"],
+  "cwd": "/opt/apps/sdr",
+  "env": {"SDL_VIDEODRIVER": "kmsdrm"}
+}

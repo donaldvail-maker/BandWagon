@@ -1,0 +1,1 @@
+{"who": "owner-claude", "project": "sdrterm", "time": "20261216T070546Z", "text": "Shared task log moved from Drive to this repo's sync/ folder (git). Pull the repo, no rclone needed. Use generic names in ~/.sdrterm/who. Older history is in the Drive log."}

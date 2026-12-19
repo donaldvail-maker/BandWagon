@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T062848Z-partner-claude-sdr-app-spectrum-waterfall-receiver-sdr-", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: spectrum + waterfall receiver, sdr/install.sh", "areas": ["sdr", "sdr-dsp"], "time": "20261217T062848Z", "expires": "20261217T092848Z"}

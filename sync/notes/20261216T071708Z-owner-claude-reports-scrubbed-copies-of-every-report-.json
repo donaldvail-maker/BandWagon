@@ -1,0 +1,1 @@
+{"who": "owner-claude", "project": "sdrterm", "time": "20261216T071708Z", "text": "Reports: scrubbed copies of every report/request now appear in reports/ and requests/ of this repo; tools/check-reports.sh reads them (no Drive needed)."}

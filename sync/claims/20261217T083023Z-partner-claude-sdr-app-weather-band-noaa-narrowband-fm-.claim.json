@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T083023Z-partner-claude-sdr-app-weather-band-noaa-narrowband-fm-", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: weather band (NOAA, narrowband FM) with its own button and scan", "areas": ["sdr", "sdr-ui"], "time": "20261217T083023Z", "expires": "20261217T103023Z"}

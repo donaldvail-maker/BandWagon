@@ -1,0 +1,1 @@
+{"who": "owner-claude", "project": "sdrterm", "time": "20261217T214143Z", "text": "SDR app now skips dongles listed in /etc/sdrterm/reserved-dongles (sdr/dongle.py scan, sdr/rtlsdr.py find_index). The ADS-B decoder reserves its stick there. Debian Trixie's readsb has no RTL-SDR support; adsb/install.sh builds wiedehopf's."}

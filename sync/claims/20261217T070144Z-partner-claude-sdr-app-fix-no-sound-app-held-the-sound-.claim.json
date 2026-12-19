@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T070144Z-partner-claude-sdr-app-fix-no-sound-app-held-the-sound-", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: fix no-sound (app held the sound card), on-screen volume/mute/squelch buttons", "areas": ["sdr", "sdr-audio", "sdr-ui"], "time": "20261217T070144Z", "expires": "20261217T090144Z"}

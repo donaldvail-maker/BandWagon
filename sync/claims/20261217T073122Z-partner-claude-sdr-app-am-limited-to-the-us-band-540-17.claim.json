@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T073122Z-partner-claude-sdr-app-am-limited-to-the-us-band-540-17", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: AM limited to the US band (540-1700 kHz, 10 kHz channels)", "areas": ["sdr", "sdr-ui"], "time": "20261217T073122Z", "expires": "20261217T093122Z"}

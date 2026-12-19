@@ -1,0 +1,4 @@
+#!/bin/sh
+# Launcher entry point for the SDR app. exec keeps one process so the launcher's stop reaches it.
+cd "$(dirname "$0")" || exit 1
+exec /usr/bin/python3 -u sdr_main.py "$@"

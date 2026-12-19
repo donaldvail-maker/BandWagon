@@ -1,0 +1,1 @@
+{"kind": "done", "id": "20261217T073122Z-partner-claude-sdr-app-am-limited-to-the-us-band-540-17", "who": "partner-claude", "time": "20261217T073404Z", "summary": "SDR: AM limited to US band 540-1700 kHz, 10 kHz grid; 74 tests pass; installed on the 400; NOT released. Separate open issue: AM reception on the real V4 being diagnosed", "commit": "a025eff"}

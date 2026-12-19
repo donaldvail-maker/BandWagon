@@ -1,0 +1,1 @@
+{"kind": "done", "id": "20261217T075836Z-partner-claude-sdr-app-am-offset-tuning-at-240-ksps-dc-", "who": "partner-claude", "time": "20261217T080101Z", "summary": "SDR: AM offset tuning at 240 ksps; 76 tests pass; installed on the 400; NOT released. Real AM reception is limited by antenna: only 1400 kHz showed a weak station", "commit": "860f678"}

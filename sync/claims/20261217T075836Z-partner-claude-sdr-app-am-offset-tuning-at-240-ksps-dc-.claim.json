@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261217T075836Z-partner-claude-sdr-app-am-offset-tuning-at-240-ksps-dc-", "who": "partner-claude", "project": "sdrterm", "goal": "SDR app: AM offset tuning at 240 ksps (DC spike off the carrier)", "areas": ["sdr", "sdr-ui"], "time": "20261217T075836Z", "expires": "20261217T095836Z"}

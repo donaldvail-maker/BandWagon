@@ -1,0 +1,1 @@
+{"kind": "claim", "id": "20261218T072653Z-owner-claude-pairing-link-scheme-meshhop", "who": "owner-claude", "author": "owner", "project": "meshterm", "goal": "Pairing link scheme meshhop://", "areas": ["meshlite.py", "meshdash.py", "meshterm.py", "CHANGELOG.json", "docs/REMOTE-API.md"], "time": "20261218T072653Z", "expires": "20261218T112653Z"}

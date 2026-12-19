@@ -1,0 +1,1 @@
+{"kind": "done", "id": "20261217T071853Z-partner-claude-sdr-app-am-broadcast-demodulator-am-fm-b", "who": "partner-claude", "time": "20261217T072128Z", "summary": "SDR 0.3.0: AM demodulator + AM/FM band buttons; tests pass; installed on the 400; NOT released; live AM reception on the V4 (HF) still to be confirmed with a real dongle", "commit": "80421c6"}
