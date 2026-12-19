@@ -23,7 +23,7 @@ import receiver  # noqa: F401  (also gives the sample rate)
 import sdr_tier
 import spectrum
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 SQUELCH = [None, -60, -55, -50, -45, -40, -35, -30, -25, -20]     # channel power in dBFS; None = open
 FMIN, FMAX = 500_000, 1_750_000_000
 STEPS = [1, 10, 100, 500, 1000, 5000, 10000, 12500, 25000, 100000, 200000, 1000000]
