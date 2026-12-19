@@ -5,6 +5,8 @@ set -e
 SRC=$(cd "$(dirname "$0")" && pwd)
 DST=/opt/apps/sdr
 
+# Also installs the nightly auto-update from GitHub releases (bandwagon-update; settings in /etc/bandwagon/update.conf).
+
 # the receiver needs numpy and the rtl-sdr library; the display needs pygame (the launcher installer adds it)
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-numpy python3-pygame rtl-sdr librtlsdr0
 
@@ -12,6 +14,40 @@ install -d "$DST"
 install -m 644 "$SRC"/*.py "$DST"/
 install -m 755 "$SRC"/sdr-start "$DST"/
 install -m 644 "$SRC"/app.json "$DST"/
+
+# auto-update: once a night, the newest GitHub release (bandwagon-update --check to see, --rollback to go back)
+install -d -m 755 /etc/bandwagon
+install -m 755 "$HERE/bandwagon-update" /usr/local/sbin/bandwagon-update
+[ -f /etc/bandwagon/update.conf ] || cat > /etc/bandwagon/update.conf <<UPDEOF
+# BandWagon auto-update (sudo bandwagon-update --check). enabled = no turns it off.
+repo = donaldvail-maker/BandWagon
+enabled = yes
+UPDEOF
+cat > /etc/systemd/system/bandwagon-update.service <<UPDEOF
+[Unit]
+Description=Install the newest BandWagon release from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bandwagon-update
+Nice=10
+UPDEOF
+cat > /etc/systemd/system/bandwagon-update.timer <<UPDEOF
+[Unit]
+Description=Check for a BandWagon update once a night
+
+[Timer]
+OnCalendar=*-*-* 03:20
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UPDEOF
+systemctl daemon-reload
+systemctl enable --now bandwagon-update.timer
 
 # the kernel's TV-tuner drivers grab the dongle first; the app talks to it directly through librtlsdr instead
 cat > /etc/modprobe.d/blacklist-rtl-sdr.conf <<'EOF'

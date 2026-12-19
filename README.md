@@ -15,3 +15,9 @@ It runs as an app of the [Launcher](https://github.com/donaldvail-maker/Launcher
 
 ## Install on a Pi
 Install the Launcher first (`sudo launcher/install.sh` in its repo), then `sudo sdr/install.sh` here, and reboot.
+
+## Updates
+The Pi checks GitHub once a night (about 3:20 AM) and installs a newer release, then restarts the SDR app if it is on screen; if the new one fails its checks it goes back to the previous release. `sudo bandwagon-update --check` shows what is installed and what is available, `--rollback` goes back by hand. Settings: `/etc/bandwagon/update.conf` (`enabled = no` turns it off). Releases are made by `.github/workflows/release.yml`: bump `VERSION` in `sdr/sdr_main.py`, merge, and it publishes at about 5 PM Pacific (or run the workflow by hand).
+
+## Updates
+The Pi checks GitHub once a night (about 3:20 AM) and installs a newer release, then restarts the SDR app if it is on screen; if the new one fails its checks it goes back to the previous release. `sudo bandwagon-update --check` shows what is installed and what is available, `--rollback` goes back by hand. Settings: `/etc/bandwagon/update.conf` (`enabled = no` turns it off). Releases are made by `.github/workflows/release.yml`: bump `VERSION` in `sdr/sdr_main.py`, merge, and it publishes at about 5 PM Pacific (or run the workflow by hand).
