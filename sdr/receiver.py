@@ -22,11 +22,14 @@ AM_OFFSET = demod.AM.OFFSET   # and the dongle is tuned this far above the stati
 WX_RATE = demod.NBFM.RATE     # weather radio: 240 ksps, and one fixed center for all seven channels (162.400 to 162.550
 WX_CENTER = 162_487_500       # MHz): the middle of the gap between WX4 and WX5, so the view holds every channel and the
                               # dongle never retunes when the channel changes
+# AM, ham/CB FM ("nfm" ham +-5 kHz, "cbfm" CB +-2 kHz) and SSB all listen at 240 ksps with the dongle 30 kHz above
+OFFSET_MODES = ("am", "nfm", "cbfm", "usb", "lsb")
+MODES = ("fm", "wx") + OFFSET_MODES
 
 
 def center_for(mode, freq):
     """Where the dongle is tuned for a station at freq in this mode."""
-    if mode == "am":
+    if mode in OFFSET_MODES:
         return freq + AM_OFFSET
     if mode == "wx":
         return WX_CENTER
@@ -63,7 +66,7 @@ class Receiver:
         self.spec = spectrum.Spectrum(fft_n)
         self._factory = device_factory or self._open_real
         self._lock = threading.Lock()
-        self._want = {"freq": 100_000_000, "gain": None, "mode": "fm"}    # gain None = auto, else dB; mode fm|am|wx
+        self._want = {"freq": 100_000_000, "gain": None, "mode": "fm"}    # gain None = auto, else dB; mode: MODES
         self._dirty = True
         self._q = queue.Queue(maxsize=3)
         self._aq = queue.Queue(maxsize=10)                   # about a third of a second of radio
@@ -77,12 +80,19 @@ class Receiver:
         # audio controls (any thread may change them)
         self.volume, self.muted, self.squelch_db = 0.5, False, None
         self.audio = audio if audio is not None else (audio_mod.AudioOut() if enable_audio else None)
-        self.rates = {"fm": rate, "am": AM_RATE, "wx": WX_RATE}       # dongle sample rate per mode
+        self.rates = dict({"fm": rate, "wx": WX_RATE}, **{m: AM_RATE for m in OFFSET_MODES})   # dongle rate per mode
         self.row_rate = rate                                          # sample rate of the latest spectrum row
         self._dev_rate = None                                         # what the open dongle is set to
         self._dev_center = None                                       # where the open dongle is tuned
         self.demods = ({"fm": demod.WFM(in_rate=rate), "am": demod.AM(in_rate=AM_RATE, offset_hz=AM_OFFSET),
-                        "wx": demod.NBFM(in_rate=WX_RATE)} if self.audio is not None else {})
+                        "wx": demod.NBFM(in_rate=WX_RATE),
+                        "nfm": demod.NBFM(in_rate=AM_RATE, shift_hz=AM_OFFSET, remove_dc=False, deviation=5_000,
+                                          cutoff=8_000, transition=4_000, audio_cutoff=3_000),
+                        "cbfm": demod.NBFM(in_rate=AM_RATE, shift_hz=AM_OFFSET, remove_dc=False, deviation=2_000,
+                                           cutoff=5_000, transition=3_500, audio_cutoff=3_000),
+                        "usb": demod.SSB(upper=True, in_rate=AM_RATE, offset_hz=AM_OFFSET),
+                        "lsb": demod.SSB(upper=False, in_rate=AM_RATE, offset_hz=AM_OFFSET)}
+                       if self.audio is not None else {})
         self.wfm = self.demods.get("fm")
 
     def block_for(self, mode):
@@ -96,10 +106,10 @@ class Receiver:
             self._dirty = True
 
     def set_mode(self, mode, freq=None):
-        """Switch the demodulator ("fm", "am" or "wx"), optionally with a new frequency in the same step, so the radio
+        """Switch the demodulator (one of MODES), optionally with a new frequency in the same step, so the radio
         data that follows is always decoded with the mode it was tuned for."""
-        if mode not in ("fm", "am", "wx"):
-            raise ValueError("mode must be fm, am or wx")
+        if mode not in MODES:
+            raise ValueError("mode must be one of " + ", ".join(MODES))
         with self._lock:
             self._want["mode"] = mode
             if freq is not None:

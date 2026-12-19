@@ -165,7 +165,7 @@ class ModeSwitchTests(unittest.TestCase):
             self.assertTrue(wait_for(lambda: devs[0].rate_calls[-1] == demod.IN_RATE))
             self.assertEqual(devs[0].freq, 99_900_000)
             with self.assertRaises(ValueError):
-                rx.set_mode("usb")
+                rx.set_mode("dsb")
         finally:
             rx.stop()
 

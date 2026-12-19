@@ -103,7 +103,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual((b["lo"], b["hi"], b["grid"], b["step"]), (162_375_000, 162_600_000, None, 1000))
         self.assertEqual(sdr_main.WX_CHANNELS, [162_400_000, 162_425_000, 162_450_000, 162_475_000, 162_500_000,
                                                 162_525_000, 162_550_000])
-        self.assertEqual(sdr_main.BAND_ORDER, ["fm", "am", "wx"])
+        self.assertEqual(sdr_main.BAND_ORDER, ["fm", "am", "wx", "cb", "ham"])
         for hz in sdr_main.WX_CHANNELS:
             self.assertEqual(sdr_main.snap(hz, "wx"), hz)
         self.assertEqual(sdr_main.snap(162_412_000, "wx"), 162_412_000)         # free tuning: nothing snaps to a channel

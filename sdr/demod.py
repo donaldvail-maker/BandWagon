@@ -1,4 +1,4 @@
-"""Broadcast FM, AM and weather-radio (narrowband FM) demodulators, all mono. NumPy only. Stateful: feed them
+"""Broadcast FM, AM, narrowband FM (weather radio, ham, CB) and SSB (USB/LSB) demodulators, all mono. NumPy only. Stateful: feed them
 consecutive blocks of complex I/Q. All have the same interface: tune(center_hz, station_hz), reset(), process(iq), and
 a power_db attribute (channel power, dB re full scale).
 FM: 1.92 Msps in -> low-pass + /8 -> 240 ksps -> FM discriminator -> audio low-pass + /5 -> 48 kHz mono out.
@@ -223,14 +223,17 @@ class NBFM:
     AUDIO_CUTOFF = 4_000
     DC_SECONDS = 0.5                # time constant of the I/Q DC-offset estimate
 
-    def __init__(self, in_rate=RATE, shift_hz=0, remove_dc=True):
+    def __init__(self, in_rate=RATE, shift_hz=0, remove_dc=True, deviation=DEVIATION, cutoff=12_000,
+                 transition=7_000, audio_cutoff=AUDIO_CUTOFF):
+        """The defaults are the weather channel. Ham FM and CB FM use the same demodulator with their own deviation
+        (100 percent), channel filter (-6 dB at cutoff, `transition` wide) and audio low-pass."""
         assert in_rate % OUT_RATE == 0
         self.in_rate, self.remove_dc = in_rate, remove_dc
         self.mixer = Mixer(in_rate, shift_hz)
-        taps = int(3.3 * in_rate / 7000) | 1                        # a 7 kHz transition: 8.5 kHz flat, 15.5 kHz stop
-        self.stage = FirDecimator(lowpass(taps, 12_000, in_rate), in_rate // OUT_RATE, np.complex64)
-        self.audio_taps = lowpass(97, self.AUDIO_CUTOFF, OUT_RATE)
-        self.scale = OUT_RATE / (2.0 * np.pi * self.DEVIATION)      # radians per sample -> 1.0 at +-5 kHz
+        taps = int(3.3 * in_rate / transition) | 1                  # weather: 8.5 kHz flat, 15.5 kHz stop
+        self.stage = FirDecimator(lowpass(taps, cutoff, in_rate), in_rate // OUT_RATE, np.complex64)
+        self.audio_taps = lowpass(97, audio_cutoff, OUT_RATE)
+        self.scale = OUT_RATE / (2.0 * np.pi * float(deviation))   # radians per sample -> 1.0 at full deviation
         self.reset()
 
     def tune(self, center_hz, station_hz):
@@ -269,6 +272,66 @@ class NBFM:
         k = 1.0 - math.exp(-len(out) / (OUT_RATE * 0.4))             # ~0.4 s whatever the block size
         self.dc += k * (float(out.mean()) - self.dc)
         return out - np.float32(self.dc)
+
+
+class SSB:
+    """Single-sideband voice (USB or LSB) for the ham bands, same interface as AM. The dial frequency is where the
+    suppressed carrier would be: USB voice sits 300 to 2700 Hz above it, LSB the same distance below.
+
+    The dongle is tuned OFFSET Hz above the dial (as for AM, so its DC spike is far outside the channel). The middle
+    of the voice band (dial +1500 Hz for USB, -1500 Hz for LSB) is shifted to 0 Hz, one filter takes 240 ksps down to
+    48 ksps, then a sharp complex low-pass at 48 ksps keeps only +-1250 Hz around 0, that is the wanted sideband
+    (about 250 to 2750 Hz of audio); the other sideband lands 1500 Hz or more away and is rejected by about 50 dB.
+    The voice band is then shifted back so the dial is at 0 Hz, and the real part is the audio. An AGC (instant
+    attack, about 1.5 s decay) brings the loudest recent peak to TARGET."""
+    RATE = 240_000
+    OFFSET = 30_000
+    LOW, HIGH = 300, 2700           # the voice band, Hz from the dial
+    AGC_DECAY = 1.5                 # seconds
+    TARGET = 0.5
+
+    def __init__(self, upper=True, in_rate=RATE, offset_hz=OFFSET):
+        assert in_rate % OUT_RATE == 0
+        self.upper, self.in_rate = upper, in_rate
+        self.sign = 1 if upper else -1
+        self.mid = (self.LOW + self.HIGH) // 2                        # 1500 Hz
+        self.mixer = Mixer(in_rate, offset_hz - self.sign * self.mid)
+        taps = int(3.3 * in_rate / 3500) | 1                          # same first filter as AM: 5 kHz, 3.5 kHz wide
+        self.stage = FirDecimator(lowpass(taps, 5_000, in_rate), in_rate // OUT_RATE, np.complex64)
+        half = (self.HIGH - self.LOW) / 2.0 + 50.0                    # -6 dB at 1250 Hz from the middle
+        self.side_taps = lowpass(int(3.3 * OUT_RATE / 400) | 1, half, OUT_RATE)    # a 400 Hz transition
+        self.back = Mixer(OUT_RATE, self.sign * self.mid)
+        self.reset()
+
+    def tune(self, center_hz, station_hz):
+        """The dongle is tuned at center_hz, the dial is station_hz: put the middle of the voice band at 0 Hz."""
+        self.mixer.set_shift(center_hz - station_hz - self.sign * self.mid)
+
+    def reset(self):
+        self.stage.reset()
+        self.mixer.reset()
+        self.back.reset()
+        self.tail = np.zeros(len(self.side_taps) - 1, dtype=np.complex64)
+        self.level = None
+        self.power_db = -120.0
+
+    def process(self, iq):
+        """iq: complex64 block at in_rate. Returns float32 audio at OUT_RATE and sets power_db (power in the voice
+        band, dB re full scale)."""
+        x = self.stage.process(self.mixer.process(iq))
+        if len(x) == 0:
+            return np.zeros(0, dtype=np.float32)
+        buf = np.concatenate([self.tail, x])
+        y = np.empty(len(x), dtype=np.complex64)
+        y.real = np.convolve(buf.real, self.side_taps, mode="valid")
+        y.imag = np.convolve(buf.imag, self.side_taps, mode="valid")
+        self.tail = buf[-(len(self.side_taps) - 1):]
+        self.power_db = float(10.0 * np.log10(float((y.real ** 2 + y.imag ** 2).mean()) + 1e-12))
+        a = self.back.process(y).real.astype(np.float32)
+        peak = float(np.abs(a).max())
+        decay = math.exp(-len(a) / (OUT_RATE * self.AGC_DECAY))
+        self.level = peak if self.level is None else max(peak, self.level * decay)
+        return (a * np.float32(self.TARGET / max(self.level, 1e-6))).astype(np.float32)
 
 
 def to_pcm16(audio, volume=0.5, gate_open=True):

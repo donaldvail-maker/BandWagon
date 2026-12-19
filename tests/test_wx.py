@@ -258,7 +258,7 @@ class WxReceiverTests(unittest.TestCase):
         rx.set_mode("wx", CH[0])
         self.assertEqual((rx.want()["mode"], rx.want()["freq"]), ("wx", CH[0]))
         with self.assertRaises(ValueError):
-            rx.set_mode("usb")
+            rx.set_mode("dsb")
 
 
 class ChannelLevelTests(unittest.TestCase):

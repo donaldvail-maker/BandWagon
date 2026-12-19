@@ -67,13 +67,16 @@ class ButtonTests(unittest.TestCase):
             self.assertIn("band am freq 1010000", r.stdout)
             self.assertIn("band fm freq 100000000", r.stdout)
 
-    def test_b_key_goes_round_fm_am_weather(self):
+    def test_b_key_goes_round_fm_am_weather_cb_ham(self):
         with tempfile.TemporaryDirectory() as d:
             r = run_app("b", d, seconds=6)
             self.assertEqual(state(d)["band"], "am")
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "wx")                                   # remembered, then the next one
+            r = run_app("b b", d, seconds=7)
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(state(d)["band"], "ham20")                                # CB, then the last ham band
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "fm")                                   # and round again
