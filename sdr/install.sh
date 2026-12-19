@@ -17,7 +17,7 @@ install -m 644 "$SRC"/app.json "$DST"/
 
 # auto-update: once a night, the newest GitHub release (bandwagon-update --check to see, --rollback to go back)
 install -d -m 755 /etc/bandwagon
-install -m 755 "$HERE/bandwagon-update" /usr/local/sbin/bandwagon-update
+install -m 755 "$SRC/bandwagon-update" /usr/local/sbin/bandwagon-update
 [ -f /etc/bandwagon/update.conf ] || cat > /etc/bandwagon/update.conf <<UPDEOF
 # BandWagon auto-update (sudo bandwagon-update --check). enabled = no turns it off.
 repo = donaldvail-maker/BandWagon
