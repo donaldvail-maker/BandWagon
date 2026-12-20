@@ -178,6 +178,9 @@ def scan_list(band, step, mode):
     if chans:
         return chans
     lo, hi = limits(band)
+    if band == "fm":                       # US FM stations sit on odd tenths (88.1, 88.3 ... 107.9 MHz): scan those,
+        first = -(-(lo - 100_000) // 200_000) * 200_000 + 100_000      # whatever the tuning step is
+        return list(range(first, hi + 1, 200_000))
     step = max(int(step), SCAN_STEP_MIN.get(mode, 1000))
     first = -(-lo // step) * step
     return list(range(first, hi + 1, step))

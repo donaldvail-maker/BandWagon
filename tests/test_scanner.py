@@ -148,9 +148,12 @@ class ScanListTests(unittest.TestCase):
         self.assertEqual(sdr_main.scan_list("wx", 1000, "wx"), sdr_main.WX_CHANNELS)
 
     def test_other_bands_scan_by_the_step_but_not_finer_than_the_mode_needs(self):
-        fm = sdr_main.scan_list("fm", 1000, "fm")                                    # FM: 100 kHz at the finest
-        self.assertEqual(fm[1] - fm[0], 100_000)
-        self.assertEqual((fm[0], fm[-1]), sdr_main.limits("fm"))
+        for step in (1000, 100_000, 1_000_000):                                    # FM: the US station grid,
+            fm = sdr_main.scan_list("fm", step, "fm")                               # whatever the step
+            self.assertEqual((fm[0], fm[-1], fm[1] - fm[0]), (72_900_000, 111_100_000, 200_000))
+            self.assertIn(88_100_000, fm)
+            self.assertIn(107_900_000, fm)
+            self.assertTrue(all(f % 200_000 == 100_000 for f in fm))
         h = sdr_main.scan_list("ham20", 1, "usb")
         self.assertEqual(h[1] - h[0], 1000)
         self.assertEqual(sdr_main.scan_list("ham20", 5000, "usb")[1] - h[0], 5000)
