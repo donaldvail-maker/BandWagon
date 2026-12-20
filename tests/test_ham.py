@@ -213,7 +213,7 @@ def btn(x, y):
     return "click:%d:%d" % (x, y)
 
 
-CB_BTN, HAM_BTN, FM_BTN = btn(1099, 74), btn(1183, 74), btn(1099, 36)
+CB_BTN, HAM_BTN, FM_BTN = btn(1099, 46), btn(1183, 46), btn(1099, 17)
 HAM20, HAM2, CLOSE = btn(841, 187), btn(573, 279), btn(1138, 128)          # in the ham band menu
 USB_BTN, LSB_BTN = btn(989, 112), btn(1057, 112)                          # ham mode buttons (USB LSB AM FM)
 CB_AM, CB_FM = btn(1125, 112), btn(1193, 112)                              # CB mode buttons (AM FM)

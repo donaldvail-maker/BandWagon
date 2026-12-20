@@ -176,7 +176,7 @@ class ShortwaveTableTests(unittest.TestCase):
             self.assertEqual(sdr_main.load_state(p)["sw"], "sw31")
 
 
-SW_BTN, HAM_BTN, SW31, CLOSE = "click:1015:74", "click:1183:74", "click:975:187", "click:1138:128"
+SW_BTN, HAM_BTN, SW31, CLOSE = "click:1015:46", "click:1183:46", "click:975:187", "click:1138:128"
 
 
 class ShortwaveUiTests(unittest.TestCase):

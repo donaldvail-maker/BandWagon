@@ -53,7 +53,7 @@ class ButtonTests(unittest.TestCase):
             self.assertAlmostEqual(st["volume"], 0.65, places=2)
             self.assertTrue(st["muted"])
 
-    AM_BTN, FM_BTN, WX_BTN = "click:1015:36", "click:1099:36", "click:1183:36"        # the AM | FM | WX buttons
+    AM_BTN, FM_BTN, WX_BTN = "click:1015:17", "click:1099:17", "click:1183:17"        # the AM | FM | WX buttons
     SCAN_BTN = "click:1179:112"                                                        # appears on the weather band
 
     def test_am_button_switches_band_and_each_band_remembers_its_own_frequency(self):
@@ -74,9 +74,9 @@ class ButtonTests(unittest.TestCase):
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "wx")                                   # remembered, then the next one
-            r = run_app("b b", d, seconds=7)
+            r = run_app("b b b b", d, seconds=8)
             self.assertEqual(r.returncode, 0)
-            self.assertEqual(state(d)["band"], "ham20")                                # CB, then the last ham band
+            self.assertEqual(state(d)["band"], "ham20")                                # CB, GMRS, MURS, the last ham band
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "sw31")                                 # then the last shortwave band

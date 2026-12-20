@@ -41,7 +41,17 @@ BANDS = {
     "wx": {"label": "WX", "lo": 162_375_000, "hi": 162_600_000, "freq": 162_550_000, "step": 1000, "grid": None},
     "cb": {"label": "CB", "lo": 26_960_000, "hi": 27_410_000, "freq": 27_185_000, "step": 10000, "grid": None,
            "modes": ("am", "cbfm"), "mode": "am"},
+    # FRS / GMRS: the 22 shared channels (1-7 and 15-22 at 462 MHz, 8-14 at 467 MHz) and the GMRS repeater inputs
+    # 15R-22R (467.550-467.725 MHz); MURS: its 5 channels. Narrowband FM on all of them.
+    "gmrs": {"label": "GMRS", "lo": 462_550_000, "hi": 467_725_000, "freq": 462_562_500, "step": 12500, "grid": None,
+             "modes": ("nfm",), "mode": "nfm"},
+    "murs": {"label": "MURS", "lo": 151_820_000, "hi": 154_600_000, "freq": 151_820_000, "step": 10000, "grid": None,
+             "modes": ("nfm",), "mode": "nfm"},
 }
+GMRS_CHANNELS = [462_562_500 + 25_000 * i for i in range(7)] + [467_562_500 + 25_000 * i for i in range(7)] + \
+    [462_550_000 + 25_000 * i for i in range(8)]                     # channels 1 .. 22
+GMRS_INPUTS = [467_550_000 + 25_000 * i for i in range(8)]           # repeater inputs 15R .. 22R
+MURS_CHANNELS = [151_820_000, 151_880_000, 151_940_000, 154_570_000, 154_600_000]   # channels 1 .. 5
 HAM_MODES = ("usb", "lsb", "am", "nfm")
 # key, label, low edge, high edge, where it starts, its first mode, its first step (US, FCC part 97)
 HAM_BANDS = [
@@ -90,7 +100,8 @@ for _k, _lab, _lo, _hi, _f, _m, _s in SW_BANDS:
                  "mode": _m, "group": "sw"}
 # the band buttons that open a menu: name, menu title, the bands in it, the one used when nothing was saved
 GROUPS = {"ham": ("Ham bands (US)", HAM_BANDS, "ham20"), "sw": ("Shortwave broadcast bands", SW_BANDS, "sw31")}
-BAND_ORDER = ["fm", "am", "wx", "cb", "ham", "sw"]   # the B key goes round in this order (ham / sw: the last one used)
+BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "ham", "sw"]   # the B key goes round in this order
+# (ham / sw: the last one used)
 MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB"}
 # the part of the view a mode listens to, Hz from the tuned frequency (drawn as two dim lines)
 EDGES = {"am": (-5000, 5000), "wx": (-8500, 8500), "nfm": (-8000, 8000), "cbfm": (-5000, 5000),
@@ -294,31 +305,49 @@ def cb_channel(hz):
     return None
 
 
+def channel_labels(band):
+    """The channel names and frequencies a band shows above its channels: WX1..WX7, CB 1..40, FRS/GMRS 1..22 and the
+    repeater inputs 15R..22R, MURS 1..5. Empty for the other bands."""
+    if band == "wx":
+        return [("WX%d" % (i + 1), f) for i, f in enumerate(WX_CHANNELS)]
+    nums = {"cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS}.get(band, [])
+    out = [("%d" % (i + 1), f) for i, f in enumerate(nums)]
+    if band == "gmrs":
+        out += [("%dR" % (i + 15), f) for i, f in enumerate(GMRS_INPUTS)]
+    return out
+
+
 def readout_text(hz, band):
-    """The big readout for a band: weather and CB show the channel name too, WX3  162.450 MHz, CH19  27.185 MHz."""
+    """The big readout for a band: the channel bands show the channel name too, WX3  162.450 MHz, CH19  27.185 MHz,
+    CH5  462.6625 MHz, CH15R  467.5500 MHz."""
     if band == "wx":
         ch = wx_channel(hz)
         return ("WX%d  " % ch if ch else "") + "%.3f MHz" % (hz / 1e6)
-    if band == "cb":
-        ch = cb_channel(hz)
-        return "CH%d  %.3f MHz" % (ch, hz / 1e6) if ch else fmt_mhz(hz) + " MHz"
+    if band in ("cb", "gmrs", "murs"):
+        name = next((n for n, f in channel_labels(band) if abs(hz - f) < 1), None)
+        fmt = "%.4f MHz" if band == "gmrs" else "%.3f MHz"
+        return "CH%s  %s" % (name, fmt % (hz / 1e6)) if name else fmt_mhz(hz) + " MHz"
     return freq_text(hz, band == "am")
 
 
+CHANNEL_TYPING = {"wx": WX_CHANNELS, "cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS}
+
+
 def parse_typed(text, band):
-    """What was typed after F, as Hz: kHz on AM, MHz on FM and the ham bands; on weather a channel number 1 to 7, on
-    CB 1 to 40 (no decimal point), or MHz. Raises ValueError for text that is not a number."""
+    """What was typed after F, as Hz: kHz on AM, MHz on FM and the ham bands; on a channel band a channel number
+    (weather 1-7, CB 1-40, FRS/GMRS 1-22, MURS 1-5; no decimal point), or MHz. Raises ValueError for text that is not
+    a number."""
     v = float(text)
     if band == "am":
         return v * 1e3
-    if band == "wx" and "." not in text and 1 <= v <= len(WX_CHANNELS):
-        return float(WX_CHANNELS[int(v) - 1])
-    if band == "cb" and "." not in text and 1 <= v <= len(CB_CHANNELS):
-        return float(CB_CHANNELS[int(v) - 1])
+    chans = CHANNEL_TYPING.get(band)
+    if chans and "." not in text and 1 <= v <= len(chans):
+        return float(chans[int(v) - 1])
     return v * 1e6
 
 
-TYPE_PROMPT = {"fm": "MHz", "am": "kHz", "wx": "channel 1-7 or MHz", "cb": "channel 1-40 or MHz"}   # else MHz
+TYPE_PROMPT = {"fm": "MHz", "am": "kHz", "wx": "channel 1-7 or MHz", "cb": "channel 1-40 or MHz",
+               "gmrs": "channel 1-22 or MHz", "murs": "channel 1-5 or MHz"}   # else MHz
 
 
 def dongle_text(dongles):
@@ -559,7 +588,7 @@ def main():
                     squelch_step(-1)
                 elif name == "sq+":
                     squelch_step(1)
-                elif name in ("band-am", "band-fm", "band-wx", "band-cb"):
+                elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs"):
                     switch_band(name[5:])
                 elif name == "scan":
                     start_scan()
@@ -703,7 +732,10 @@ def main():
         am, wx, cb, ham = band == "am", band == "wx", band == "cb", is_ham(band)
         grp = group_of(band) if group_of(band) in GROUPS else None
         mode = rx_mode(st)
-        scr.blit(f_big.render(readout_text(st["freq"], band), True, FG), (50, 18))
+        ro = f_big.render(readout_text(st["freq"], band), True, FG)
+        if ro.get_width() > 360:                                     # long readouts (CH15R  467.5500 MHz) shrink to fit
+            ro = pygame.transform.smoothscale(ro, (360, int(ro.get_height() * 360 / ro.get_width())))
+        scr.blit(ro, (50, 18 + (43 - ro.get_height()) // 2))
         stat_col = GOOD if rx.status == "receiving" else WARN
         scr.blit(f_mid.render(rx.status.upper(), True, stat_col), (420, 30))
         gtxt = "AUTO" if st["gain"] is None else "%.1f dB" % st["gain"]
@@ -713,12 +745,14 @@ def main():
         draw_button("step-", (762, 26, 30, 30), "-")
         scr.blit(f_mid.render("Step " + step_text(st["step"]), True, FG), (798, 30))
         draw_button("step+", (938, 26, 30, 30), "+")
-        draw_button("band-am", (978, 16, 74, 40), "AM", on=am)
-        draw_button("band-fm", (1062, 16, 74, 40), "FM", on=band == "fm")
-        draw_button("band-wx", (1146, 16, 74, 40), "WX", on=wx)
-        draw_button("band-sw", (978, 60, 74, 28), "SW", on=grp == "sw" or menu == "sw")
-        draw_button("band-cb", (1062, 60, 74, 28), "CB", on=cb)
-        draw_button("band-ham", (1146, 60, 74, 28), "HAM", on=ham or menu == "ham")
+        draw_button("band-am", (978, 4, 74, 26), "AM", on=am)            # three rows of band buttons
+        draw_button("band-fm", (1062, 4, 74, 26), "FM", on=band == "fm")
+        draw_button("band-wx", (1146, 4, 74, 26), "WX", on=wx)
+        draw_button("band-sw", (978, 33, 74, 26), "SW", on=grp == "sw" or menu == "sw")
+        draw_button("band-cb", (1062, 33, 74, 26), "CB", on=cb)
+        draw_button("band-ham", (1146, 33, 74, 26), "HAM", on=ham or menu == "ham")
+        draw_button("band-gmrs", (1062, 62, 74, 26), "GMRS", on=band == "gmrs")
+        draw_button("band-murs", (1146, 62, 74, 26), "MURS", on=band == "murs")
 
         pygame.draw.rect(scr, (8, 10, 16), (PX, SY0, PW, SY1 - SY0))
         for db in range(-100, 1, 10):
@@ -762,14 +796,12 @@ def main():
                 for y in range(SY0, SY1, 12):
                     pygame.draw.line(scr, (200, 150, 60), (ex, y), (ex, y + 6))
         pygame.draw.line(scr, (200, 70, 70), (cx, SY0), (cx, WY1))
-        if wx or cb:                                                 # WX1 .. WX7 / CB 1 .. 40 above their channels
-            chans = WX_CHANNELS if wx else CB_CHANNELS
-            for i, hz in enumerate(chans):
-                x = PX + (hz - f0) / vr * PW
-                if PX + 10 <= x <= PX + PW - 10:                    # a label never hangs over the edge
-                    lab = f_sm.render(("WX%d" if wx else "%d") % (i + 1), True,
-                                      (250, 230, 120) if hz == st["freq"] else DIM)
-                    scr.blit(lab, (x - lab.get_width() / 2, SY0 + 64))
+        for name, hz in channel_labels(band):                        # WX1..WX7, CB 1..40, GMRS 1..22 and 15R..22R,
+            x = PX + (hz - f0) / vr * PW                             # MURS 1..5 above their channels
+            if PX + 10 <= x <= PX + PW - 10:                        # a label never hangs over the edge
+                lab = f_sm.render(name, True, (250, 230, 120) if hz == st["freq"] else DIM)
+                y = SY0 + (82 if name.endswith("R") or (band == "gmrs" and int(name) >= 15) else 64)
+                scr.blit(lab, (x - lab.get_width() / 2, y))         # GMRS: 12.5 kHz apart, so two rows
         scr.blit(wf, (PX, WY0))
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
@@ -780,7 +812,7 @@ def main():
         if wx:
             draw_button("scan", (PX + PW - 96, SY0 + 6, 90, 28), "Scanning" if wxscan is not None else "Scan",
                         on=wxscan is not None)
-        if "modes" in BANDS[band]:                                   # ham: USB LSB AM FM; CB: AM FM
+        if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
             if grp:
@@ -805,7 +837,7 @@ def main():
             s["fft_ms"], s["audio_ms"], s["dropped"], s["audio_dropped"], temp_c, tier)
         scr.blit(f_sm.render(info, True, DIM), (PX, WY1 + 12))
         lead = "Arrows tune/step   F type channel or MHz   S scan" if wx else \
-            "Arrows tune/step   F type channel or MHz" if cb else \
+            "Arrows tune/step   F type channel or MHz" if band in CHANNEL_TYPING else \
             "Arrows tune/step   F type %s" % ("kHz" if am else "MHz")
         scr.blit(f_sm.render(lead + "   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
                              "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
