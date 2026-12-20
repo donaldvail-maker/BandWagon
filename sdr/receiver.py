@@ -31,7 +31,8 @@ MODES = ("fm", "wx") + OFFSET_MODES
 # The dongle stays where it is while the station is inside the view and clear of the dongle's DC spike.
 WIDE_GUARD = 10_000           # keep the station at least this far from the dongle's center (its DC spike)
 WIDE_EDGE = 0.40              # and inside this fraction of the rate either side of it (the edges roll off)
-KEEP = object()               # set_mode(view=KEEP): leave the view as it is
+REC_LEVEL = 0.5               # recordings are saved at this volume (half scale), whatever the volume control says
+KEEP = object()              # set_mode(view=KEEP): leave the view as it is
 
 
 def wide_center(freq, view, rate, current=None):
@@ -105,6 +106,8 @@ class Receiver:
                       "clip_pct": 0.0}
         # audio controls (any thread may change them)
         self.volume, self.muted, self.squelch_db = 0.5, False, None
+        self.recorder = None                                 # a recorder.Recorder: what is heard is also saved
+        self.player = None                                   # a recorder.Player: played instead of the radio
         self.audio = audio if audio is not None else (audio_mod.AudioOut() if enable_audio else None)
         self.rates = dict({"fm": rate, "wx": WX_RATE}, **{m: AM_RATE for m in OFFSET_MODES})   # dongle rate per mode
         self.row_rate = rate                                          # sample rate of the latest spectrum row
@@ -361,7 +364,18 @@ class Receiver:
                 continue
             gate = self.squelch_db is None or dm.power_db >= self.squelch_db
             vol = 0.0 if self.muted else self.volume
-            self.audio.write(demod.to_pcm16(a, vol, gate))
+            rec = self.recorder
+            if rec is not None and rec.active:               # saved at a fixed level, whatever the volume
+                rec.write(demod.to_pcm16(a, REC_LEVEL, gate))
+            pl = self.player
+            played = pl.read(len(a)) if pl is not None else None
+            if played is not None:                           # a recording plays instead of the radio, at the volume
+                p = np.frombuffer(played, dtype="<i2").astype(np.float32) * (vol / REC_LEVEL)
+                self.audio.write(np.clip(p, -32767, 32767).astype("<i2").tobytes())
+            else:
+                if pl is not None:
+                    self.player = None                       # finished
+                self.audio.write(demod.to_pcm16(a, vol, gate))
             st = self.stats
             st["audio_ms"] = 0.9 * st["audio_ms"] + 0.1 * (time.perf_counter() - t0) * 1000
             peak = float(np.abs(a).max()) * vol if gate else 0.0

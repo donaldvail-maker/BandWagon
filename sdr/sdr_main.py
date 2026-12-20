@@ -23,6 +23,7 @@ import pygame
 import dongle
 import activity
 import receiver  # noqa: F401  (also gives the sample rate)
+import recorder
 import scanner
 import sdr_tier
 import spectrum
@@ -277,7 +278,7 @@ def load_state(path):
           "volume": 0.7, "muted": False, "squelch": None,
           "bands": {k: {"freq": b["freq"], "step": b["step"]} for k, b in BANDS.items()},
           "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31",
-          "favs": []}
+          "favs": [], "autorec": True}
     try:
         with open(path) as f:
             st.update({k: v for k, v in json.load(f).items() if k in st})
@@ -328,6 +329,7 @@ def load_state(path):
         favs.append({"name": str(f.get("name") or "")[:FAV_NAME_MAX], "band": f["band"], "freq": int(f["freq"]),
                      "mode": (f.get("mode") if f.get("mode") in bm else BANDS[f["band"]]["mode"]) if bm else None})
     st["favs"] = favs[:FAV_MAX]
+    st["autorec"] = bool(st["autorec"])
     return st
 
 
@@ -557,24 +559,62 @@ def main():
     activity_path = os.path.join(data_dir, "activity.csv")
     hits = activity.read(activity_path)             # the activity log, newest first
     hit = None                                      # the signal the scan is stopped on now
+    rec_dir = os.path.join(data_dir, "recordings")
+    rec = recorder.Recorder(rec_dir)
+    rx.recorder = rec
+    rec_manual = False                              # the recording now running was started with the Rec button
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
 
+    def toggle_rec():
+        nonlocal rec_manual
+        if rec.active:
+            got = rec.stop()
+            rec_manual = False
+            if got:
+                say("Recording saved: %s (%.0f s)" % got, 5.0)
+                log("recording stopped", got[0], "%.1f s" % got[1])
+        else:
+            name = rec.start(st["band"], st["freq"])
+            rec_manual = name is not None
+            say("Recording..." if name else "Cannot write the recording", 3.0)
+            log("recording started", name)
+
+    def play(name):
+        """Play a recording instead of the radio; the same one again stops it."""
+        if rx.player is not None and rx.player.name == name:
+            rx.player = None
+            log("playback stopped", name)
+            return
+        try:
+            p = recorder.Player(os.path.join(rec_dir, name))
+        except (OSError, EOFError, Exception):         # noqa: BLE001 - a deleted or broken file
+            say("That recording is gone (the oldest are deleted to save space)", 5.0)
+            return
+        rx.player = p
+        say("Playing %s (%.0f s) - Play again to stop" % (name, p.seconds), min(p.seconds + 1, 600))
+        log("playback", name, "%.1f s" % p.seconds)
+
     def hit_start(level):
         nonlocal hit
         hit_end()
-        hit = {"t": time.time(), "band": st["band"], "freq": st["freq"], "level": round(float(level), 1)}
+        hit = {"t": time.time(), "band": st["band"], "freq": st["freq"], "level": round(float(level), 1), "rec": ""}
+        if st["autorec"] and not (rec.active and rec_manual):          # a scan stop is recorded while it lasts
+            hit["rec"] = rec.start(st["band"], st["freq"]) or ""
 
     def hit_end():
         """The scan has left the signal it stopped on: into the activity log, with how long it lasted."""
         nonlocal hit
         if hit is not None:
-            rec = dict(hit, secs=round(time.time() - hit["t"], 1))
-            hits.insert(0, rec)
+            if hit["rec"] and rec.active and rec.name == hit["rec"]:
+                rec.stop()
+            entry = dict(hit, secs=round(time.time() - hit["t"], 1))
+            hits.insert(0, entry)
             del hits[activity.KEEP:]
-            activity.append(activity_path, rec)
-            log("activity", rec["band"], rec["freq"], "%+.1f dB" % rec["level"], "%.1f s" % rec["secs"])
+            activity.append(activity_path, entry)
+            log("activity", entry["band"], entry["freq"], "%+.1f dB" % entry["level"], "%.1f s" % entry["secs"],
+                "rec", entry["rec"] or "-")
             hit = None
 
     def go_to(band, freq, mode=None, by_scan=False):
@@ -777,6 +817,13 @@ def main():
                     if naming is None:
                         fav_click(name)
                     return True
+                if menu == "log" and name.startswith("logplay-"):
+                    play(hits[int(name[8:])]["rec"])
+                    return True
+                if menu == "log" and name == "logauto":
+                    st["autorec"] = not st["autorec"]
+                    log("auto-record", st["autorec"])
+                    return True
                 if menu == "log" and name.startswith("logitem-"):
                     h = hits[int(name[8:])]
                     close_menu()
@@ -800,6 +847,8 @@ def main():
                     open_menu(PANEL_BUTTONS_OPEN[name])
                 elif name == "auto":
                     start_auto()
+                elif name == "rec":
+                    toggle_rec()
                 elif name.startswith("mode-"):
                     set_band_mode(name[5:])
                 elif name == "vol-":
@@ -915,6 +964,8 @@ def main():
                     toggle_scan()
                 elif k == pygame.K_t:
                     start_auto()
+                elif k == pygame.K_r:
+                    toggle_rec()
                 elif k == pygame.K_COMMA:
                     st["floor"] -= 5; st["top"] -= 5
                 elif k == pygame.K_PERIOD:
@@ -1055,6 +1106,8 @@ def main():
         scanning = scan is not None or favscan is not None
         draw_button("scan", (PX + PW - 252, SY1 - 34, 110, 28), "Stop scan" if scanning else "Scan", on=scanning)
         draw_button("log", (PX + PW - 318, SY1 - 34, 60, 28), "Log", on=menu == "log")
+        draw_button("rec", (PX + PW - 410, SY1 - 34, 86, 28),
+                    "REC %d s" % (time.time() - rec.started) if rec.active else "Rec", warn=rec.active)
         if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
@@ -1081,7 +1134,7 @@ def main():
         scr.blit(f_sm.render(info, True, DIM), (PX, WY1 + 12))
         lead = "Arrows tune/step   F type channel or MHz" if band in CHANNEL_TYPING else \
             "Arrows tune/step   F type %s" % ("kHz" if am else "MHz")
-        scr.blit(f_sm.render(lead + "   S scan   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
+        scr.blit(f_sm.render(lead + "   S scan   R record   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
                              "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
         if s["clip_pct"] > OVERLOAD_PCT and rx.status == "receiving":
             scr.blit(f_mid.render("INPUT OVERLOAD (%.2f %% clipped) - press Gain -" % s["clip_pct"], True,
@@ -1147,7 +1200,13 @@ def main():
                     activity.when(h["t"]), BANDS.get(h["band"], {}).get("label", h["band"]),
                     readout_text(h["freq"], h["band"]) if h["band"] in BANDS else h["freq"], h["level"],
                     "%.0f s" % h["secs"] if h["secs"] < 120 else "%.0f min" % (h["secs"] / 60))
-                draw_button("logitem-%d" % i, (bx, by, 540, 28), lab, font=f_sm)
+                draw_button("logitem-%d" % i, (bx, by, 476, 28), lab, font=f_sm)
+                if h.get("rec"):
+                    playing = rx.player is not None and rx.player.name == h["rec"]
+                    draw_button("logplay-%d" % i, (bx + 482, by, 58, 28), "Stop" if playing else "Play", font=f_sm,
+                                on=playing)
+            draw_button("logauto", (HAM_PANEL.right - 330, HAM_PANEL.y + 10, 210, 32),
+                        "Auto-record: %s" % ("on" if st["autorec"] else "off"), on=st["autorec"])
         elif menu in GROUPS:
             _title, entries, _first = GROUPS[menu]
             for i, (k, lab, lo, hi, _f, _m, _s) in enumerate(entries):
@@ -1179,6 +1238,8 @@ def main():
 
     st_final = dict(st)
     save_state(state_path, st_final)
+    hit_end()
+    rec.stop()
     rx.stop()
     pygame.quit()
     log("exit", code if code is not None else 0)
