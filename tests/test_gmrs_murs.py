@@ -69,6 +69,22 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual((st["band"], st["freq"]), ("gmrs", 462_600_000))     # channel 17
             self.assertIn("band gmrs freq 462562500 mode nfm", r.stdout)
 
+    def test_murs_tuning_jumps_the_empty_gap(self):
+        self.assertEqual(sdr_main.snap(152_500_000, "murs", 1), 154_570_000)            # going up: channel 4
+        self.assertEqual(sdr_main.snap(154_500_000, "murs", -1), 151_940_000)           # going down: channel 3
+        self.assertEqual(sdr_main.snap(151_960_000, "murs", 1), 151_960_000)            # the margin is kept
+        self.assertEqual(sdr_main.snap(152_000_000, "murs"), 151_940_000)               # nearer the low side
+        self.assertEqual(sdr_main.segments("murs"), [(151_795_000, 151_965_000), (154_545_000, 154_625_000)])
+        self.assertEqual(sdr_main.band_edges("murs"), [151_820_000, 151_940_000, 154_570_000, 154_600_000])
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "state.json"), "w") as f:
+                f.write('{"band": "murs", "freq": 151940000, "step": 10000}')
+            r = run_app("right right right right", d, seconds=7)                        # .95 .96, then the jump
+            self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
+            self.assertEqual(state(d)["freq"], 154_580_000)                             # channel 4 + 10 kHz
+            r = run_app("left left left left", d, seconds=7)                            # .57 .56 .55, then the jump
+            self.assertEqual(state(d)["freq"], 151_940_000)                             # back over it: channel 3
+
     def test_murs_button_and_stepping_between_channels(self):
         with tempfile.TemporaryDirectory() as d:
             r = run_app("%s right right right right right right" % MURS_BTN, d, seconds=8)   # 151.82 + 6 x 10 kHz

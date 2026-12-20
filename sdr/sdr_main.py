@@ -47,7 +47,7 @@ BANDS = {
     "gmrs": {"label": "GMRS", "lo": 462_550_000, "hi": 467_725_000, "freq": 462_562_500, "step": 12500, "grid": None,
              "modes": ("nfm",), "mode": "nfm"},
     "murs": {"label": "MURS", "lo": 151_820_000, "hi": 154_600_000, "freq": 151_820_000, "step": 10000, "grid": None,
-             "modes": ("nfm",), "mode": "nfm"},
+             "modes": ("nfm",), "mode": "nfm", "segments": [(151_820_000, 151_940_000), (154_570_000, 154_600_000)]},
 }
 GMRS_CHANNELS = [462_562_500 + 25_000 * i for i in range(7)] + [467_562_500 + 25_000 * i for i in range(7)] + \
     [462_550_000 + 25_000 * i for i in range(8)]                     # channels 1 .. 22
@@ -128,13 +128,29 @@ MARGIN = 0.10                   # tuning goes this share of the band's width pas
 MARGIN_MIN = 25_000
 
 
-def limits(band):
-    """How far tuning goes in a band: its official edges plus a margin each side, to hear just past them (10 % of the
-    band's width, at least 25 kHz). Weather has none: its edges already sit 25 kHz past WX1 and WX7, and its fixed view
-    ends there."""
+def segments(band):
+    """The stretches tuning covers in a band, each its official edges plus a margin each side, to hear just past them
+    (10 % of its width, at least 25 kHz). Most bands are one stretch; MURS is two (channels 1-3 and 4-5, with 2.6 MHz of
+    nothing between them, which tuning jumps over). Weather has no margin: its edges already sit 25 kHz past WX1 and
+    WX7, and its fixed view ends there."""
     b = BANDS[band]
-    m = 0 if band == "wx" else max(int((b["hi"] - b["lo"]) * MARGIN), MARGIN_MIN)
-    return max(b["lo"] - m, FMIN), min(b["hi"] + m, FMAX)
+    out = []
+    for lo, hi in b.get("segments") or [(b["lo"], b["hi"])]:
+        m = 0 if band == "wx" else max(int((hi - lo) * MARGIN), MARGIN_MIN)
+        out.append((max(lo - m, FMIN), min(hi + m, FMAX)))
+    return out
+
+
+def limits(band):
+    """How far tuning goes in a band, lowest to highest (see segments)."""
+    s = segments(band)
+    return s[0][0], s[-1][1]
+
+
+def band_edges(band):
+    """The band's official edges (drawn dashed)."""
+    b = BANDS[band]
+    return [e for seg in (b.get("segments") or [(b["lo"], b["hi"])]) for e in seg]
 
 
 def rx_view(band):
@@ -207,14 +223,26 @@ def auto_target(f, mode):
     return round(f / 100) * 100
 
 
-def snap(hz, band):
-    """Clamp a frequency into the band and, where the band has a channel grid, onto the nearest channel."""
+def snap(hz, band, toward=0):
+    """Clamp a frequency into the band and, where the band has a channel grid, onto the nearest channel. A frequency
+    in the gap between two stretches (MURS) jumps to the next stretch in the direction it was tuned (toward > 0: up),
+    landing on that stretch's official edge (MURS: channel 4 going up, channel 3 going down); else the nearer one."""
     b = BANDS[band]
     hz = int(round(hz))
     if b["grid"]:
         hz = int(round(hz / b["grid"])) * b["grid"]
-    lo, hi = limits(band)
-    return min(max(hz, lo), hi)
+    segs = segments(band)
+    hz = min(max(hz, segs[0][0]), segs[-1][1])
+    official = b.get("segments") or [(b["lo"], b["hi"])]
+    for k in range(len(segs) - 1):
+        if segs[k][1] < hz < segs[k + 1][0]:
+            up, down = official[k + 1][0], official[k][1]
+            if toward > 0:
+                return up
+            if toward < 0:
+                return down
+            return down if hz - segs[k][1] <= segs[k + 1][0] - hz else up
+    return hz
 GAINS = [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8,
          33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6]
 BG, FG, DIM, GOOD, WARN = (12, 16, 24), (225, 232, 245), (130, 142, 165), (110, 220, 140), (240, 170, 90)
@@ -440,7 +468,7 @@ def main():
         nonlocal dirty_at
         if not by_scan:
             stop_scan()                                                # tuning by hand ends a scan
-        st["freq"] = snap(hz, st["band"])                              # inside the band, on a channel where it has them
+        st["freq"] = snap(hz, st["band"], hz - st["freq"])            # inside the band, on a channel where it has them
         rx.set_freq(st["freq"])
         dirty_at = time.time()
 
@@ -828,7 +856,7 @@ def main():
             for e in EDGES[mode]:                                    # AM 10 kHz wide, weather about 17 kHz, SSB one side
                 ex = PX + (st["freq"] + e - f0) / vr * PW
                 pygame.draw.line(scr, (110, 60, 60), (ex, SY0), (ex, WY1))
-        for edge in (BANDS[band]["lo"], BANDS[band]["hi"]):          # the band's official edges, dashed amber:
+        for edge in band_edges(band):                                # the band's official edges, dashed amber:
             ex = PX + (edge - f0) / vr * PW                           # tuning goes a little past them
             if PX <= ex <= PX + PW and band != "wx":
                 for y in range(SY0, SY1, 12):

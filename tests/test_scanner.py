@@ -20,13 +20,16 @@ N, RATE = 1024, 240_000
 SCAN_BTN = "click:1043:302"
 
 
-def row(center, rate=RATE, signals=(), seed=0):
-    """A spectrum row: noise near -60 dB, plus +30 dB within 3 kHz of each signal frequency."""
+def row(center, rate=RATE, signals=(), seed=0, width=3000, db=-30.0, skirt=None):
+    """A spectrum row like the receiver's (each the average of 8 FFTs): noise near -60 dB, plus db within width of
+    each signal frequency, and optionally a skirt (db, out to Hz) around it."""
     rs = np.random.RandomState(seed)
-    r = -60.0 + 10 * np.log10(rs.exponential(1.0, N))
+    r = -60.0 + 10 * np.log10(rs.exponential(1.0, (8, N)).mean(axis=0))
     f = center + (np.arange(N) - N // 2) * (rate / N)
     for s in signals:
-        r[np.abs(f - s) <= 3000] = -30.0
+        if skirt:
+            r[np.abs(f - s) <= skirt[1]] = skirt[0]
+        r[np.abs(f - s) <= width] = db
     return r
 
 
@@ -99,12 +102,40 @@ class ScannerTests(unittest.TestCase):
         lv = scanner.level_db(row(100_000_000, signals=[100_000_000]), 100_000_000, RATE, 100_000_000, 8000)
         self.assertLess(lv, 10)                                               # the spike is not counted in a window
 
-    def test_pure_noise_seldom_looks_busy(self):
+    def test_pure_noise_does_not_look_busy(self):
         busy = 0
         for k in range(50):
             lv = scanner.RowLevels(row(14_175_000, 1_920_000, seed=k), 14_175_000, 1_920_000)
-            busy += sum(lv.level(f, 1500) >= scanner.STOP_DB for f in range(14_000_000, 14_160_000, 1000))
-        self.assertLess(busy, 5)                                              # of 8000 single-row checks
+            busy += sum(lv.peak(f, 5000) >= scanner.STOP_DB for f in range(14_000_000, 14_160_000, 1000))
+        self.assertEqual(busy, 0)                                             # of 8000 single-row checks
+
+    def test_a_narrow_weak_signal_in_a_wide_window_is_found(self):
+        sc = scanner.Scanner(list(range(88_100_000, 90_000_000, 100_000)), 88_100_000, lambda f, c: f, 60_000,
+                             stop_db=6.0)
+        acts = self.drive_rate(sc, dict(signals=[88_520_000], width=2000, db=-50.0), 1_920_000)
+        self.assertIn(("hold", 88_500_000), [a[:2] for a in acts], acts)           # +10 dB, 4 kHz wide
+
+    def test_a_signal_spilling_into_the_next_channel_stops_on_its_own_channel(self):
+        ch = [462_550_000 + 12_500 * k for k in range(8)]
+        spill = dict(signals=[462_575_000], skirt=(-42.0, 9000))                 # reaches into 462.5625's window
+        sc = scanner.Scanner(ch, 462_550_000, offset_where, 5000)
+        acts = self.drive_rate(sc, spill, RATE)
+        self.assertEqual([a[1] for a in acts if a[0] == "hold"], [462_575_000], acts)
+        sc = scanner.Scanner(ch, 462_575_000, offset_where, 5000)                  # started again from there: it
+        acts = self.drive_rate(sc, spill, RATE, rows=10)                            # goes on past it (and stops
+        self.assertEqual([a for a in acts if a[0] == "hold"], [], acts)            # again only a lap later)
+        self.assertGreater(sc.freq, 462_600_000)
+
+    def drive_rate(self, sc, sig, rate, rows=60):
+        acts = []
+        for k in range(rows):
+            c = sc.where(sc.freq, None)
+            a = sc.feed(c, rate, row(c, rate, seed=k, **sig), k * 0.03)
+            if a:
+                acts.append(a)
+            if sc.held:
+                break
+        return acts
         lv = scanner.level_db(row(100_000_000, signals=[100_020_000]), 100_000_000, RATE, 100_020_000, 4000)
         self.assertGreater(lv, 20)
 
