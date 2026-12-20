@@ -19,10 +19,41 @@ def kind_of(freq):
         return "wx"
     if 462_000_000 <= freq <= 468_000_000:
         return "gmrs"
+    if 144_000_000 <= freq <= 148_000_000:
+        return "aprs"
+    if any(abs(freq - f) < 1_000_000 for f in SENSOR_FREQS):
+        return "ism"
     return "fm"
 
 
 GMRS_CH1 = 462_562_500            # simulated two-way radio: voice (1 kHz) with a 100.0 Hz CTCSS tone
+APRS_FREQ = 144_390_000           # simulated APRS station: one position report a second
+SENSOR_FREQS = (315_000_000, 433_920_000, 915_000_000)   # simulated thermometer: one reading a second
+
+
+def aprs_frame():
+    import aprs
+    return aprs.ax25_frame("N0CALL-9", "APRS", ["WIDE1-1"], "!4903.50N/07201.75W>Simulated tracker")
+
+
+def nexus_bits(ident=0x5A, channel=1, temp_c=21.5, humidity=48):
+    """A Nexus-type outdoor thermometer's 36 bits (a common 433 MHz sensor): id, battery, channel, temperature in
+    tenths of a degree C, 0xF, humidity."""
+    t = int(round(temp_c * 10)) & 0xFFF
+    b = [ident, 0x80 | ((channel - 1) << 4) | (t >> 8), t & 0xFF, 0xF0 | (humidity >> 4), (humidity & 0xF) << 4]
+    return [(b[i // 8] >> (7 - i % 8)) & 1 for i in range(36)]
+
+
+def ook_ppm(bits, rate, rows=8):
+    """On/off keying the way those sensors send: a 500 us pulse, then a 1 ms (0) or 2 ms (1) gap; the 36 bits
+    repeated, 4 ms apart. Returns the on/off envelope (0 or 1) at rate."""
+    us = rate / 1e6
+    out = []
+    for _ in range(rows):
+        for b in bits:
+            out += [1] * int(500 * us) + [0] * int((2000 if b else 1000) * us)
+        out += [1] * int(500 * us) + [0] * int(4000 * us)
+    return np.array(out, dtype=np.float64)
 
 
 class SimDevice:
@@ -58,6 +89,24 @@ class SimDevice:
                 z = 0.3 * np.exp(1j * ph) + noise
             else:
                 z = noise
+        elif kind == "aprs":                                    # 2 m: an APRS packet at the start of every second
+            import aprs
+            off = float(APRS_FREQ - self.freq)
+            z = noise
+            if abs(off) < self.rate / 2:
+                a = aprs.afsk(aprs_frame(), rate=self.rate, flags=40)
+                ph = 2 * np.pi * off * t
+                ph[:len(a)] += 2 * np.pi * 3000.0 * np.cumsum(a) / self.rate       # 3 kHz deviation
+                on = np.zeros(n)
+                on[:len(a) + self.rate // 20] = 1.0                                  # the carrier only while sending
+                z = 0.3 * on * np.exp(1j * ph) + noise
+        elif kind == "ism":                                     # a thermometer 40 kHz above the nearest sensor channel
+            near = min(SENSOR_FREQS, key=lambda f: abs(f - self.freq))
+            off = float(near + 40_000 - self.freq)
+            env = np.zeros(n)
+            e = ook_ppm(nexus_bits(), self.rate)[:n]
+            env[:len(e)] = e
+            z = 0.4 * env * np.exp(2j * np.pi * off * t) + noise
         elif kind == "am":                                      # AM band
             def am(off, tones, amp):
                 env = 1.0 + sum(m * np.sin(2 * np.pi * f * t) for f, m in tones)
@@ -83,7 +132,8 @@ class SimDevice:
     def set_center_freq(self, hz):
         was = kind_of(self.freq)
         self.freq = int(hz)
-        if kind_of(self.freq) != was or not self.buf or was == "gmrs":   # only the band matters (GMRS: where CH1 is)
+        if kind_of(self.freq) != was or not self.buf or was in ("gmrs", "aprs", "ism"):   # GMRS, APRS, sensors:
+            # where the signal sits depends on the tuning
             self._build()
 
     def set_gain_auto(self): pass

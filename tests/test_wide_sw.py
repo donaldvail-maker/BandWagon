@@ -159,7 +159,10 @@ class ShortwaveTableTests(unittest.TestCase):
         self.assertEqual(sdr_main.snap(14_500_000, "ham20"), 14_385_000)
         for k in sdr_main.BANDS:
             lo, hi = sdr_main.limits(k)
-            self.assertTrue(sdr_main.FMIN <= lo <= sdr_main.BANDS[k]["lo"] < sdr_main.BANDS[k]["hi"] <= hi <= sdr_main.FMAX)
+            self.assertTrue(sdr_main.FMIN <= lo <= sdr_main.BANDS[k]["lo"] <= sdr_main.BANDS[k]["hi"] <= hi <= sdr_main.FMAX,
+                            k)                                       # APRS is one frequency: lo == hi
+            if k != "wx":                                            # weather has no margin; the others do
+                self.assertTrue(lo < sdr_main.BANDS[k]["lo"] and sdr_main.BANDS[k]["hi"] < hi, k)
         self.assertIsNone(sdr_main.rx_view("am"))
 
     def test_saved_shortwave_band_is_checked(self):

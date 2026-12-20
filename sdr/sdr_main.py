@@ -51,7 +51,17 @@ BANDS = {
              "modes": ("nfm",), "mode": "nfm"},
     "murs": {"label": "MURS", "lo": 151_820_000, "hi": 154_600_000, "freq": 151_820_000, "step": 10000, "grid": None,
              "modes": ("nfm",), "mode": "nfm", "segments": [(151_820_000, 151_940_000), (154_570_000, 154_600_000)]},
+    # APRS: the North American APRS channel, narrowband FM; the packets heard are listed under the spectrum
+    "aprs": {"label": "APRS", "lo": 144_390_000, "hi": 144_390_000, "freq": 144_390_000, "step": 5000, "grid": None,
+             "modes": ("nfm",), "mode": "nfm"},
+    # wireless sensors: 315 MHz (tyre pressure, car remotes), 433.92 MHz (weather stations, thermometers, doorbells)
+    # and 915 MHz (more weather stations, meters); decoded by rtl_433 and listed under the spectrum
+    "sens": {"label": "SENS", "lo": 315_000_000, "hi": 915_000_000, "freq": 433_920_000, "step": 10000, "grid": None,
+             "modes": ("ism",), "mode": "ism",
+             "segments": [(315_000_000, 315_000_000), (433_920_000, 433_920_000), (915_000_000, 915_000_000)]},
 }
+SENSOR_CHANNELS = [315_000_000, 433_920_000, 915_000_000]
+SENSOR_NAMES = ["315", "433.92", "915"]
 GMRS_CHANNELS = [462_562_500 + 25_000 * i for i in range(7)] + [467_562_500 + 25_000 * i for i in range(7)] + \
     [462_550_000 + 25_000 * i for i in range(8)]                     # channels 1 .. 22
 GMRS_INPUTS = [467_550_000 + 25_000 * i for i in range(8)]           # repeater inputs 15R .. 22R
@@ -104,9 +114,11 @@ for _k, _lab, _lo, _hi, _f, _m, _s in SW_BANDS:
                  "mode": _m, "group": "sw"}
 # the band buttons that open a menu: name, menu title, the bands in it, the one used when nothing was saved
 GROUPS = {"ham": ("Ham bands (US)", HAM_BANDS, "ham20"), "sw": ("Shortwave broadcast bands", SW_BANDS, "sw31")}
-BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "ham", "sw"]   # the B key goes round in this order
-# (ham / sw: the last one used)
-MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB"}
+BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "ham", "sw", "aprs", "sens"]   # the B key goes round in this
+# order (ham / sw: the last one used)
+MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB", "ism": "Data"}
+DATA_BANDS = ("aprs", "sens")      # these show what they decode in place of the waterfall
+DATA_ROWS = 11
 # the part of the view a mode listens to, Hz from the tuned frequency (drawn as two dim lines)
 EDGES = {"am": (-5000, 5000), "wx": (-8500, 8500), "nfm": (-8000, 8000), "cbfm": (-5000, 5000),
          "usb": (0, 2700), "lsb": (-2700, 0)}
@@ -167,9 +179,10 @@ def rx_mode(st, band=None):
     return st["modes"][band] if "modes" in BANDS[band] else band
 # the scanner: the smallest step it uses per mode (a finer tuning step is kept for tuning, not for scanning), and the
 # part of the spectrum a station fills, (offset from the tuned frequency, half width), Hz
-SCAN_STEP_MIN = {"fm": 100_000, "am": 1000, "nfm": 5000, "cbfm": 5000, "usb": 1000, "lsb": 1000, "wx": 5000}
+SCAN_STEP_MIN = {"fm": 100_000, "am": 1000, "nfm": 5000, "cbfm": 5000, "usb": 1000, "lsb": 1000, "wx": 5000,
+                 "ism": 10000}
 SCAN_SHAPE = {"fm": (0, 60_000), "am": (0, 4000), "nfm": (0, 5000), "cbfm": (0, 4000), "wx": (0, 5000),
-              "usb": (1500, 1500), "lsb": (-1500, 1500)}
+              "usb": (1500, 1500), "lsb": (-1500, 1500), "ism": (0, 50_000)}
 SCAN_STOP_DB = {"fm": 6.0}      # how far above the noise counts as a station (broadcast FM spreads its power wide);
 #                                 else scanner.STOP_DB
 
@@ -389,6 +402,8 @@ def channel_labels(band):
     repeater inputs 15R..22R, MURS 1..5. Empty for the other bands."""
     if band == "wx":
         return [("WX%d" % (i + 1), f) for i, f in enumerate(WX_CHANNELS)]
+    if band == "sens":
+        return list(zip(SENSOR_NAMES, SENSOR_CHANNELS))
     nums = {"cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS}.get(band, [])
     out = [("%d" % (i + 1), f) for i, f in enumerate(nums)]
     if band == "gmrs":
@@ -409,7 +424,8 @@ def readout_text(hz, band):
     return freq_text(hz, band == "am")
 
 
-CHANNEL_TYPING = {"wx": WX_CHANNELS, "cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS}
+CHANNEL_TYPING = {"wx": WX_CHANNELS, "cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS,
+                  "sens": SENSOR_CHANNELS}
 
 
 def parse_typed(text, band):
@@ -426,7 +442,47 @@ def parse_typed(text, band):
 
 
 TYPE_PROMPT = {"fm": "MHz", "am": "kHz", "wx": "channel 1-7 or MHz", "cb": "channel 1-40 or MHz",
-               "gmrs": "channel 1-22 or MHz", "murs": "channel 1-5 or MHz"}   # else MHz
+               "gmrs": "channel 1-22 or MHz", "murs": "channel 1-5 or MHz",
+               "sens": "1 = 315, 2 = 433.92, 3 = 915, or MHz"}   # else MHz
+
+
+def ago(t, now):
+    """How long ago, short: 12 s, 5 min, 2 h."""
+    s = max(0, now - t)
+    return "%d s" % s if s < 90 else "%d min" % (s / 60) if s < 5400 else "%d h" % (s / 3600)
+
+
+def aprs_line(p, now):
+    """One APRS station for the list: when, call, what it is, where, and its weather, message or comment."""
+    import aprs
+    what = aprs.describe(p["symbol"]) or p["kind"]
+    where = ""
+    if p["lat"] is not None:
+        where = "%.4f %s %.4f %s" % (abs(p["lat"]), "N" if p["lat"] >= 0 else "S", abs(p["lon"]),
+                                     "E" if p["lon"] >= 0 else "W")
+    w = p.get("wx") or {}
+    wx = []
+    if "temp_f" in w:
+        wx.append("%d F" % w["temp_f"])
+    if w.get("wind_mph") is not None:
+        wx.append("wind %d mph" % w["wind_mph"] + (" from %d deg" % w["wind_dir"] if "wind_dir" in w else ""))
+    if "gust_mph" in w:
+        wx.append("gust %d" % w["gust_mph"])
+    if "humidity" in w:
+        wx.append("%d %%" % w["humidity"])
+    if "pressure" in w:
+        wx.append("%.0f mb" % w["pressure"])
+    extra = "  ".join(wx) or p.get("text") or p.get("comment") or ""
+    return "%6s   %-10s %-11s %-22s %s%s" % (ago(p["time"], now), p["who"][:10], what[:11], where, extra,
+                                            "   (x%d)" % p["count"] if p.get("count", 1) > 1 else "")
+
+
+def sensor_line(d, now):
+    """One sensor for the list: when, model, id / channel, its readings, how often heard, on which frequency."""
+    ident = ("id %s" % d["id"] if d["id"] != "" else "") + (" ch %s" % d["channel"] if d["channel"] != "" else "")
+    return "%6s   %-22s %-12s %s   (x%d, %s MHz)" % (ago(d["time"], now), d["model"][:22], ident.strip(), d["text"],
+                                                    d["count"], ("%.2f" % (d["freq"] / 1e6)).rstrip("0").rstrip(".")
+                                                    if d.get("freq") else "?")
 
 
 def dongle_text(dongles):
@@ -474,6 +530,9 @@ def main():
         log("SIMULATED dongle (SDR_SIMULATE is set)")
     rx = receiver.Receiver(rate=RATE, fft_n=1024, row_hz=row_hz, enable_audio=True, device_factory=factory)
     rx.volume, rx.muted, rx.squelch_db = st["volume"], st["muted"], st["squelch"]
+    if rx.aprs is not None:                         # every packet / reading is also kept in a log file
+        rx.aprs.log_path = os.path.join(data_dir, "aprs.log")
+        rx.sensors.log_path = os.path.join(data_dir, "sensors.log")
     rx.set_mode(rx_mode(st), st["freq"], view=rx_view(st["band"]))
     rx.set_gain(st["gain"])
     rx.start()
@@ -886,6 +945,8 @@ def main():
         pygame.draw.rect(scr, (120, 50, 50) if warn else (70, 100, 140) if on else (34, 44, 62), r, border_radius=4)
         pygame.draw.rect(scr, (96, 116, 148), r, 1, border_radius=4)
         t = (font or f_mid).render(label, True, FG)
+        if t.get_width() > r.width - 8 and font is None:    # a label too long for its button: the smaller font
+            t = f_sm.render(label, True, FG)
         scr.blit(t, (r.centerx - t.get_width() // 2, r.centery - t.get_height() // 2),
                  pygame.Rect(0, 0, r.width - 6, t.get_height()))
 
@@ -952,8 +1013,12 @@ def main():
                     squelch_step(-1)
                 elif name == "sq+":
                     squelch_step(1)
-                elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs"):
+                elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs", "band-aprs",
+                              "band-sens"):
                     switch_band(name[5:])
+                elif name.startswith("sfreq-"):                   # sensor band: 315 / 433.92 / 915
+                    retune(SENSOR_CHANNELS[int(name[6:])])
+                    log("sensors on", st["freq"])
                 elif name == "scan":
                     toggle_scan()
                 elif name in ("step-", "step+"):
@@ -1123,15 +1188,18 @@ def main():
         draw_button("step-", (762, 26, 30, 30), "-")
         scr.blit(f_mid.render("Step " + step_text(st["step"]), True, FG), (798, 30))
         draw_button("step+", (938, 26, 30, 30), "+")
-        draw_button("band-am", (978, 4, 74, 26), "AM", on=am)            # three rows of band buttons
-        draw_button("band-fm", (1062, 4, 74, 26), "FM", on=band == "fm")
-        draw_button("band-wx", (1146, 4, 74, 26), "WX", on=wx)
-        draw_button("band-sw", (978, 33, 74, 26), "SW", on=grp == "sw" or menu == "sw")
-        draw_button("band-cb", (1062, 33, 74, 26), "CB", on=cb)
-        draw_button("band-ham", (1146, 33, 74, 26), "HAM", on=ham or menu == "ham")
-        draw_button("band-gmrs", (1062, 62, 74, 26), "GMRS", on=band == "gmrs")
-        draw_button("band-murs", (1146, 62, 74, 26), "MURS", on=band == "murs")
-        draw_button("band-favs", (978, 62, 74, 26), "FAVS", on=menu == "favs" or favscan is not None)
+        bc = (978, 1042, 1106, 1170)                                  # three rows of four band buttons; the third
+        draw_button("band-am", (bc[0], 4, 58, 26), "AM", on=am)          # column holds the decoding bands
+        draw_button("band-fm", (bc[1], 4, 58, 26), "FM", on=band == "fm")
+        draw_button("band-aprs", (bc[2], 4, 58, 26), "APRS", on=band == "aprs")
+        draw_button("band-wx", (bc[3], 4, 58, 26), "WX", on=wx)
+        draw_button("band-sw", (bc[0], 33, 58, 26), "SW", on=grp == "sw" or menu == "sw")
+        draw_button("band-cb", (bc[1], 33, 58, 26), "CB", on=cb)
+        draw_button("band-sens", (bc[2], 33, 58, 26), "SENS", on=band == "sens")
+        draw_button("band-ham", (bc[3], 33, 58, 26), "HAM", on=ham or menu == "ham")
+        draw_button("band-favs", (bc[0], 62, 58, 26), "FAVS", on=menu == "favs" or favscan is not None)
+        draw_button("band-gmrs", (bc[1], 62, 58, 26), "GMRS", on=band == "gmrs")
+        draw_button("band-murs", (bc[3], 62, 58, 26), "MURS", on=band == "murs")
 
         pygame.draw.rect(scr, (8, 10, 16), (PX, SY0, PW, SY1 - SY0))
         for db in range(-100, 1, 10):
@@ -1141,7 +1209,7 @@ def main():
                 scr.blit(f_sm.render("%d" % db, True, DIM), (8, y - 8))
         vr = rx.row_rate                                 # sample rate of the picture: 240 kHz, broadcast FM 1.92 MHz
         f0 = center - vr / 2                                         # center is where the dongle is tuned
-        grid = 25000 if wx else 20000 if vr <= 240_000 else 250000   # AM labels are kHz, all the others MHz
+        grid = 25000 if wx else 20000 if vr <= 250_000 else 250000   # AM labels are kHz, all the others MHz
         t = int(np.ceil(f0 / grid)) * grid
         while t < f0 + vr:
             if t < 0:                                                # near the bottom of AM the view reaches below 0 Hz
@@ -1190,7 +1258,33 @@ def main():
                     shown = " ".join(names[:10]) + (" ..." if len(names) > 10 else "")
                     lab = f_sm.render(("< ch " + shown) if left else ("ch " + shown + " >"), True, (250, 230, 120))
                     scr.blit(lab, (PX + 8 if left else PX + PW - 8 - lab.get_width(), SY0 + 46))
-        scr.blit(wf, (PX, WY0))
+        if band in DATA_BANDS and rx.aprs is not None:               # APRS / sensors: what was decoded, newest first,
+            now = time.time()                                        # in place of the waterfall
+            pygame.draw.rect(scr, (14, 18, 28), (PX, WY0, PW, WY1 - WY0))
+            pygame.draw.rect(scr, (60, 72, 96), (PX, WY0, PW, WY1 - WY0), 1)
+            if band == "aprs":
+                items = rx.aprs.newest(DATA_ROWS)
+                head = "APRS on %.3f MHz:  %d station%s, %d packet%s decoded" % (
+                    st["freq"] / 1e6, len(rx.aprs.stations), "" if len(rx.aprs.stations) == 1 else "s",
+                    rx.aprs.packets, "" if rx.aprs.packets == 1 else "s")
+                lines = [aprs_line(p, now) for p in items]
+                empty = "Listening. Stations appear here as their packets are decoded (positions, weather, messages)."
+            else:
+                items = rx.sensors.newest(DATA_ROWS)
+                head = "Sensors on %s MHz:  %s  -  %d device%s, %d reading%s" % (
+                    ("%.2f" % (st["freq"] / 1e6)).rstrip("0").rstrip("."), rx.sensors.status,
+                    len(rx.sensors.devices), "" if len(rx.sensors.devices) == 1 else "s", rx.sensors.messages,
+                    "" if rx.sensors.messages == 1 else "s")
+                lines = [sensor_line(d, now) for d in items]
+                empty = "Listening. Weather stations, thermometers, tyre sensors and remotes appear here when they send."
+            scr.blit(f_mid.render(head, True, (250, 230, 120)), (PX + 14, WY0 + 10))
+            if not lines:
+                scr.blit(f_mid.render(empty, True, DIM), (PX + 14, WY0 + 50))
+            for i, ln in enumerate(lines):
+                t = f_sm.render(ln, True, FG if now - items[i]["time"] < 600 else DIM)
+                scr.blit(t, (PX + 14, WY0 + 44 + i * 23), pygame.Rect(0, 0, PW - 28, t.get_height()))
+        else:
+            scr.blit(wf, (PX, WY0))
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
         if rx.rds is not None and (rx.rds.ps, rx.rds.rt) != rds_seen[0]:
@@ -1256,6 +1350,11 @@ def main():
             for m in ms:
                 draw_button("mode-" + m, (x, SY0 + 6, 62, 28), MODE_LABEL[m], on=m == mode)
                 x += 68
+        if band == "sens":                                           # the three sensor frequencies, one click each
+            x = PX + PW - 6 - (3 * 86 + 2 * 6)
+            for i, nm in enumerate(SENSOR_NAMES):
+                draw_button("sfreq-%d" % i, (x, SY0 + 6, 86, 28), nm, on=st["freq"] == SENSOR_CHANNELS[i])
+                x += 92
         if entering is not None:
             pygame.draw.rect(scr, (30, 40, 60), (PX, SY0 + 20, 900, 70))
             scr.blit(f_big.render("Tune to (%s): " % TYPE_PROMPT.get(band, "MHz") + entering + "_", True,

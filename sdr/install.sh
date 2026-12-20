@@ -7,8 +7,9 @@ DST=/opt/apps/sdr
 
 # Also installs the nightly auto-update from GitHub releases (bandwagon-update; settings in /etc/bandwagon/update.conf).
 
-# the receiver needs numpy and the rtl-sdr library; the display needs pygame (the launcher installer adds it)
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-numpy python3-pygame rtl-sdr librtlsdr0
+# the receiver needs numpy and the rtl-sdr library; the display needs pygame (the launcher installer adds it);
+# the sensor band (SENS) needs rtl_433
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-numpy python3-pygame rtl-sdr librtlsdr0 rtl-433
 
 install -d "$DST"
 install -m 644 "$SRC"/*.py "$DST"/

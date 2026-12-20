@@ -80,6 +80,9 @@ class ButtonTests(unittest.TestCase):
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "sw31")                                 # then the last shortwave band
+            r = run_app("b b", d, seconds=7)
+            self.assertEqual(r.returncode, 0)
+            self.assertEqual(state(d)["band"], "sens")                                 # APRS, then the sensors
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "fm")                                   # and round again

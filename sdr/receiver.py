@@ -9,8 +9,10 @@ import time
 
 import numpy as np
 
+import aprs as aprs_mod
 import audio as audio_mod
 import cleaner as cleaner_mod
+import sensors as sensors_mod
 import demod
 import same as same_mod
 import rds as rds_mod
@@ -29,7 +31,7 @@ WX_CENTER = 162_487_500       # MHz): the middle of the gap between WX4 and WX5,
 # AM, ham/CB FM ("nfm" ham +-5 kHz, "cbfm" CB +-2 kHz) and SSB all listen at 240 ksps with the dongle 30 kHz above
 OFFSET_MODES = ("am", "nfm", "cbfm", "usb", "lsb")
 DIRECT_BELOW = 24_000_000     # a dongle without the V4's upconverter uses direct sampling (Q branch) below this
-MODES = ("fm", "wx") + OFFSET_MODES
+MODES = ("fm", "wx") + OFFSET_MODES + ("ism",)   # ism: wireless sensors, the raw data goes to rtl_433
 # Wide view (the ham and shortwave bands): the dongle runs at the full rate so the picture shows the whole band, and the
 # software narrows down to the station (shift, filter, keep every 8th sample) before the usual 240 ksps demodulator.
 # The dongle stays where it is while the station is inside the view and clear of the dongle's DC spike.
@@ -115,7 +117,8 @@ class Receiver:
         self.recorder = None                                 # a recorder.Recorder: what is heard is also saved
         self.player = None                                   # a recorder.Player: played instead of the radio
         self.audio = audio if audio is not None else (audio_mod.AudioOut() if enable_audio else None)
-        self.rates = dict({"fm": rate, "wx": WX_RATE}, **{m: AM_RATE for m in OFFSET_MODES})   # dongle rate per mode
+        self.rates = dict({"fm": rate, "wx": WX_RATE, "ism": sensors_mod.RATE},
+                          **{m: AM_RATE for m in OFFSET_MODES})                    # dongle rate per mode
         self.row_rate = rate                                          # sample rate of the latest spectrum row
         self._dev_rate = None                                         # what the open dongle is set to
         self._dev_center = None                                       # where the open dongle is tuned
@@ -137,11 +140,14 @@ class Receiver:
         self.rds = rds_mod.RdsDecoder() if self.wfm is not None else None     # station name and text on FM
         if self.wfm is not None:
             self.wfm.rds = self.rds
+        self.aprs = aprs_mod.Aprs() if self.wfm is not None else None             # APRS packets on narrowband FM
+        self.sensors = sensors_mod.Sensors() if self.wfm is not None else None    # wireless sensors (rtl_433)
 
     @staticmethod
     def block_for(rate):
         """Bytes per read: always about 34 ms of radio."""
-        return max(BLOCK_BYTES * rate // RATE, 16384)
+        n = max(BLOCK_BYTES * rate // RATE, 16384)
+        return n - n % 512                       # whole USB packets: the dongle refuses anything else (error -8)
 
     # ---- control (any thread) ----
     def set_freq(self, hz):
@@ -190,6 +196,8 @@ class Receiver:
         self._stop.set()
         for t in self._threads:
             t.join(timeout=3)
+        if self.sensors is not None:
+            self.sensors.stop()
         if self.audio is not None:
             self.audio.stop()
 
@@ -352,6 +360,19 @@ class Receiver:
                 center, raw, mode, freq, rate = self._aq.get(timeout=0.2)
             except queue.Empty:
                 continue
+            if mode == "ism":                                # wireless sensors: the raw data goes to rtl_433, and the
+                if self.sensors is not None:                 # speaker gets silence (it stays open, no clicks)
+                    if self.sensors.ensure(rate, freq):
+                        log("rtl_433 started on", freq)
+                    elif self.sensors.proc is None and last != (center, mode, freq, rate):
+                        log("sensors:", self.sensors.status)
+                    self.sensors.feed(raw)
+                last = (center, mode, freq, rate)
+                self.audio.write(bytes(2 * (len(raw) // 2 * demod.OUT_RATE // rate)))
+                self.stats["level_db"], self.stats["gate"] = -120.0, False
+                continue
+            if self.sensors is not None and self.sensors.proc is not None:
+                self.sensors.stop()                          # left the sensor band
             dm = self.demods[mode]
             wide = mode in OFFSET_MODES and rate != AM_RATE
             if (center, mode, freq, rate) != last:           # retuned / new band / new channel: the filters remember
@@ -386,6 +407,8 @@ class Receiver:
                 self.tones.feed(a)
             if self.same is not None and mode == "wx":
                 self.same.feed(a)
+            if self.aprs is not None and mode == "nfm":     # APRS anywhere on narrowband FM (144.390 MHz above all)
+                self.aprs.feed(a)
             if mode in CLEAN_MODES:
                 a = self.cleaner.process(a)
             rec = self.recorder
