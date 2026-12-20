@@ -112,7 +112,7 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual((st["freq"], st["step"]), (162_599_999, 1))
 
     def test_step_buttons_change_the_step_on_every_band(self):
-        minus, plus = "click:767:41", "click:945:41"
+        minus, plus = "click:777:41", "click:953:41"
         with tempfile.TemporaryDirectory() as d:
             r = run_app("%s %s %s" % (self.WX_BTN, plus, plus), d, seconds=8)          # 1 kHz -> 5 -> 10 kHz
             self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])

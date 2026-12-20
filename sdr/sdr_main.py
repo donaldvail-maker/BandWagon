@@ -124,7 +124,8 @@ def rx_mode(st, band=None):
     return st["modes"][band] if "modes" in BANDS[band] else band
 SCAN_MIN_DB = 6.0               # a weather channel counts as received when it stands this far above the noise
 SCAN_SECONDS = 1.6              # how long a scan averages the spectrum
-AUTO_SECONDS = 1.2              # auto tune: how long it averages the spectrum
+OVERLOAD_PCT = 0.05             # the overload warning: more than this share of samples clipped (a few are harmless)
+AUTO_SECONDS = 1.2             # auto tune: how long it averages the spectrum
 AUTO_MIN_DB = 8.0               # and how far above the noise a signal must stand to be tuned to
 AUTO_DC_GUARD = 5000            # it never picks the dongle's own DC spike (this close to the dongle's center)
 AUTO_EDGE = 0.45                # nor the rolled-off edges of the view (beyond this fraction of the rate)
@@ -551,6 +552,9 @@ def main():
                     start_scan()
                 elif name in ("step-", "step+"):
                     step_step(1 if name == "step+" else -1)
+                elif name in ("gain-", "gain+"):
+                    gain_step(1 if name == "gain+" else -1)
+                    log("gain", st["gain"])
                 return True
         return False
 
@@ -688,12 +692,14 @@ def main():
         mode = rx_mode(st)
         scr.blit(f_big.render(readout_text(st["freq"], band), True, FG), (50, 18))
         stat_col = GOOD if rx.status == "receiving" else WARN
-        scr.blit(f_mid.render(rx.status.upper(), True, stat_col), (440, 30))
+        scr.blit(f_mid.render(rx.status.upper(), True, stat_col), (420, 30))
         gtxt = "AUTO" if st["gain"] is None else "%.1f dB" % st["gain"]
-        scr.blit(f_mid.render("Gain %s" % gtxt, True, FG), (600, 30))
-        draw_button("step-", (752, 26, 30, 30), "-")
-        scr.blit(f_mid.render("Step " + step_text(st["step"]), True, FG), (790, 30))
-        draw_button("step+", (930, 26, 30, 30), "+")
+        draw_button("gain-", (546, 26, 30, 30), "-")
+        scr.blit(f_mid.render("Gain %s" % gtxt, True, FG), (582, 30))
+        draw_button("gain+", (722, 26, 30, 30), "+")
+        draw_button("step-", (762, 26, 30, 30), "-")
+        scr.blit(f_mid.render("Step " + step_text(st["step"]), True, FG), (798, 30))
+        draw_button("step+", (938, 26, 30, 30), "+")
         draw_button("band-am", (978, 16, 74, 40), "AM", on=am)
         draw_button("band-fm", (1062, 16, 74, 40), "FM", on=band == "fm")
         draw_button("band-wx", (1146, 16, 74, 40), "WX", on=wx)
@@ -785,8 +791,9 @@ def main():
             "Arrows tune/step   F type %s" % ("kHz" if am else "MHz")
         scr.blit(f_sm.render(lead + "   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
                              "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
-        if s["max_abs"] > 0.97:
-            scr.blit(f_mid.render("INPUT OVERLOAD - lower the gain", True, (250, 90, 90)), (PX + 12, SY0 + 8))
+        if s["clip_pct"] > OVERLOAD_PCT and rx.status == "receiving":
+            scr.blit(f_mid.render("INPUT OVERLOAD (%.2f %% clipped) - press Gain -" % s["clip_pct"], True,
+                                  (250, 90, 90)), (PX + 12, SY0 + 8))
         # audio row: volume - / + , mute, squelch - / + (all clickable), output state, level meter
         ast = rx.audio_status()
         draw_button("vol-", (50, 62, 38, 26), "-")
@@ -828,7 +835,8 @@ def main():
             dirty_at = 0.0
         if time.time() - last_log > 10:
             log("band", st["band"], "rows", s["rows"], "blocks", s["blocks"], "dropped", s["dropped"], "fft_ms %.1f" % s["fft_ms"],
-                "audio_ms %.1f" % s["audio_ms"], "audio_dropped", s["audio_dropped"],
+                "audio_ms %.1f" % s["audio_ms"], "audio_dropped", s["audio_dropped"], "gain", st["gain"],
+                "clipped %.3f%%" % s["clip_pct"],
                 "fps %.1f" % (frames / (time.time() - last_log)), "status", rx.status, "audio", rx.audio_status())
             frames, last_log = 0, time.time()
         if shot and time.time() - t0 > float(os.environ.get("SDR_SHOT_AT", "4")):

@@ -101,7 +101,8 @@ class Receiver:
         self.status = "starting"
         self.tuner = ""
         self.stats = {"blocks": 0, "dropped": 0, "rows": 0, "fft_ms": 0.0, "reopens": 0, "max_abs": 0.0,
-                      "audio_ms": 0.0, "audio_dropped": 0, "level_db": -120.0, "power_db": -120.0, "gate": True}
+                      "audio_ms": 0.0, "audio_dropped": 0, "level_db": -120.0, "power_db": -120.0, "gate": True,
+                      "clip_pct": 0.0}
         # audio controls (any thread may change them)
         self.volume, self.muted, self.squelch_db = 0.5, False, None
         self.audio = audio if audio is not None else (audio_mod.AudioOut() if enable_audio else None)
@@ -280,6 +281,11 @@ class Receiver:
             if len(raw) < 1024:
                 continue
             self.stats["blocks"] += 1
+            # share of samples at the converter's limit (0 or 255), smoothed over about half a second: a few clipped
+            # samples are harmless, a steady share is overload
+            b = np.frombuffer(raw, dtype=np.uint8)
+            clip = float(np.count_nonzero((b == 0) | (b == 255))) * 100.0 / max(len(b), 1)
+            self.stats["clip_pct"] = 0.8 * self.stats["clip_pct"] + 0.2 * clip
             self.stats["dropped"] += offer(self._q, (center, raw, rate))
             if self.audio is not None:
                 self.stats["audio_dropped"] += offer(self._aq, (center, raw, mode, freq, rate))
