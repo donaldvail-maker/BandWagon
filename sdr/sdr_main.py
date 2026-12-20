@@ -2,7 +2,7 @@
 """SDR receiver: spectrum and waterfall for an RTL-SDR, with FM, AM, weather-radio, US CB (AM or FM), US ham band
 (USB, LSB, AM or FM) and shortwave (AM, USB or LSB) audio. Receive only, nothing here transmits. Keys: Left/Right tune
 by the step (1 Hz to 1 MHz, every band), Up/Down change the step, F type a frequency (MHz; kHz on AM; channel 1-7 or
-MHz on weather, channel 1-40 or MHz on CB), B next band, S scan the weather channels, T auto tune (to the strongest
+MHz on weather, channel 1-40 or MHz on CB), B next band, S scan (start / stop), T auto tune (to the strongest
 signal in view), PgUp/PgDn gain, A auto gain, , and . move the dB range, Esc close a band menu or quit to the
 launcher. Mouse: click a signal to tune to it, wheel tunes by the step; the HAM and SW buttons open a menu with one
 button per band. The ham and shortwave bands show the whole band (1.92 MHz of it at most) in the picture."""
@@ -22,6 +22,7 @@ import pygame
 
 import dongle
 import receiver  # noqa: F401  (also gives the sample rate)
+import scanner
 import sdr_tier
 import spectrum
 
@@ -145,8 +146,26 @@ def rx_mode(st, band=None):
     """The receiver mode for a band: its chosen mode where it has a choice, else fm, am or wx."""
     band = band or st["band"]
     return st["modes"][band] if "modes" in BANDS[band] else band
-SCAN_MIN_DB = 6.0               # a weather channel counts as received when it stands this far above the noise
-SCAN_SECONDS = 1.6              # how long a scan averages the spectrum
+# the scanner: the smallest step it uses per mode (a finer tuning step is kept for tuning, not for scanning), and the
+# part of the spectrum a station fills, (offset from the tuned frequency, half width), Hz
+SCAN_STEP_MIN = {"fm": 100_000, "am": 1000, "nfm": 5000, "cbfm": 5000, "usb": 1000, "lsb": 1000, "wx": 5000}
+SCAN_SHAPE = {"fm": (0, 60_000), "am": (0, 4000), "nfm": (0, 5000), "cbfm": (0, 4000), "wx": (0, 5000),
+              "usb": (1500, 1500), "lsb": (-1500, 1500)}
+SCAN_STOP_DB = {"fm": 6.0}      # how far above the noise counts as a station (broadcast FM spreads its power wide);
+#                                 else scanner.STOP_DB
+
+
+def scan_list(band, step, mode):
+    """What the scanner goes through on a band: its channels where it has them (weather, CB, GMRS with the repeater
+    inputs, MURS), else every step across the band's tuning range."""
+    chans = sorted(f for _, f in channel_labels(band))
+    if chans:
+        return chans
+    lo, hi = limits(band)
+    step = max(int(step), SCAN_STEP_MIN.get(mode, 1000))
+    first = -(-lo // step) * step
+    return list(range(first, hi + 1, step))
+
 OVERLOAD_PCT = 0.05             # the overload warning: more than this share of samples clipped (a few are harmless)
 AUTO_SECONDS = 1.2             # auto tune: how long it averages the spectrum
 AUTO_MIN_DB = 8.0               # and how far above the noise a signal must stand to be tuned to
@@ -417,8 +436,10 @@ def main():
     frames = 0
     code = None
 
-    def retune(hz):
+    def retune(hz, by_scan=False):
         nonlocal dirty_at
+        if not by_scan:
+            stop_scan()                                                # tuning by hand ends a scan
         st["freq"] = snap(hz, st["band"])                              # inside the band, on a channel where it has them
         rx.set_freq(st["freq"])
         dirty_at = time.time()
@@ -427,6 +448,7 @@ def main():
         nonlocal dirty_at, entering
         if name == st["band"] or name not in BANDS:
             return
+        stop_scan()
         st["bands"][st["band"]] = {"freq": st["freq"], "step": st["step"]}       # remember where this band was
         st["band"] = name
         if group_of(name) in GROUPS:
@@ -444,6 +466,7 @@ def main():
         b = st["band"]
         if mode not in BANDS[b].get("modes", ()) or mode == st["modes"][b]:
             return
+        stop_scan()
         st["modes"][b] = mode
         rx.set_mode(mode, st["freq"])
         log("mode", mode, "band", b)
@@ -475,40 +498,60 @@ def main():
         rx.squelch_db = st["squelch"]
         dirty_at = time.time()
 
-    wxscan = None                                   # {"until": time, "rows": [...]} while a weather scan is averaging
-    auto = None                                     # {"until": time, "rows": [...], "center", "rate"} while auto tuning
+    scan = None                                     # the Scanner while scanning
+    auto = None                                    # {"until": time, "rows": [...], "center", "rate"} while auto tuning
     note = ["", 0.0]                                # a short message over the spectrum: [text, show until]
     menu = None                                     # the band menu that is open: None, "ham" or "sw"
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
 
-    def start_scan():
-        """Average the spectrum for a moment, then tune to the strongest of the 7 weather channels. They all sit in the
-        one view the dongle already has, so no retuning is needed."""
-        nonlocal wxscan
-        if st["band"] != "wx" or wxscan is not None:
+    def toggle_scan():
+        """S / the Scan button: start scanning the band from the frequency after this one, or stop."""
+        nonlocal scan
+        if scan is not None:
+            stop_scan()
+            say("Scan stopped", 3.0)
             return
-        wxscan = {"until": time.time() + SCAN_SECONDS, "rows": []}
-        say("Scanning the 7 weather channels...", 30.0)
-        log("wx scan start")
-
-    def finish_scan():
-        nonlocal wxscan
-        rows, wxscan = wxscan["rows"], None
-        if len(rows) < 3:
-            say("No radio data to scan - is the dongle connected?")
-            log("wx scan: only", len(rows), "rows")
+        band, mode = st["band"], rx_mode(st)
+        freqs = scan_list(band, st["step"], mode)
+        if not freqs:
             return
-        avg = 10.0 * np.log10((10.0 ** (np.asarray(rows, dtype=np.float64) / 10.0)).mean(axis=0))
-        levels, noise = spectrum.channel_levels(avg, receiver.WX_CENTER, receiver.WX_RATE, WX_CHANNELS)
-        best = int(np.argmax(levels))
-        log("wx scan", " ".join("WX%d:%+.1f" % (i + 1, v) for i, v in enumerate(levels)), "noise %.1f dB" % noise)
-        if levels[best] >= SCAN_MIN_DB:
-            retune(WX_CHANNELS[best])
-            say("Strongest: WX%d  %.3f MHz  (%+.0f dB over the noise)" % (best + 1, WX_CHANNELS[best] / 1e6, levels[best]))
+        view = rx_view(band)
+        if view:
+            def where(f, c):
+                return receiver.wide_center(f, view, rx.rate, c)
         else:
-            say("No weather signal found (best: WX%d, %+.0f dB)" % (best + 1, levels[best]))
+            def where(f, c):
+                return receiver.center_for(mode, f)
+        off, half = SCAN_SHAPE.get(mode, (0, 5000))
+        scan = scanner.Scanner(freqs, st["freq"], where, half, off, SCAN_STOP_DB.get(mode, scanner.STOP_DB))
+        retune(scan.freq, by_scan=True)
+        chans = bool(channel_labels(band))
+        say("Scanning %d %s..." % (len(freqs), "channels" if chans else "frequencies, %s apart" %
+                                   step_text(freqs[1] - freqs[0]) if len(freqs) > 1 else "frequency"), 3600.0)
+        log("scan start band", band, "freqs", len(freqs), "from", scan.freq)
+
+    def stop_scan():
+        nonlocal scan
+        if scan is not None:
+            scan = None
+            note[1] = 0.0
+            log("scan stop at", st["freq"])
+
+    def scan_row(c, row):
+        """Give the scanner one spectrum row and do what it says."""
+        act = scan.feed(c, rx.row_rate, row, time.time())
+        if act is None:
+            return
+        retune(act[1], by_scan=True)
+        if act[0] == "hold":
+            say("Scan stopped on %s (%+.0f dB) - goes on when it ends; Scan to stop" %
+                (readout_text(act[1], st["band"]), act[2]), 3600.0)
+            log("scan hold", act[1], "%+.1f dB" % act[2])
+        elif act[0] == "resume":
+            say("Scanning...", 3600.0)
+            log("scan resume", act[1])
 
     def start_auto():
         """Average the spectrum for a moment, then tune to the strongest signal in view (inside the band)."""
@@ -591,7 +634,7 @@ def main():
                 elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs"):
                     switch_band(name[5:])
                 elif name == "scan":
-                    start_scan()
+                    toggle_scan()
                 elif name in ("step-", "step+"):
                     step_step(1 if name == "step+" else -1)
                 elif name in ("gain-", "gain+"):
@@ -676,7 +719,7 @@ def main():
                     nxt = BAND_ORDER[(BAND_ORDER.index(group_of(st["band"])) + 1) % len(BAND_ORDER)]
                     switch_band(st[nxt] if nxt in GROUPS else nxt)
                 elif k == pygame.K_s:
-                    start_scan()
+                    toggle_scan()
                 elif k == pygame.K_t:
                     start_auto()
                 elif k == pygame.K_COMMA:
@@ -711,19 +754,14 @@ def main():
             pygame.surfarray.blit_array(row_surf, pal[idx].reshape(PW, 1, 3))
             wf.scroll(0, 1)
             wf.blit(row_surf, (0, 0))
-            if wxscan is not None and c == receiver.WX_CENTER:     # rows from the weather view only
-                wxscan["rows"].append(row)
+            if scan is not None:
+                scan_row(c, row)
             if auto is not None:                                   # rows from one view only (a retune starts over)
                 if auto["center"] != c or auto["rate"] != rx.row_rate:
                     auto["center"], auto["rate"], auto["rows"] = c, rx.row_rate, []
                 auto["rows"].append(row)
         if auto is not None and time.time() >= auto["until"]:
             finish_auto()
-        if wxscan is not None:
-            if st["band"] != "wx":                                  # left the band mid-scan: drop it
-                wxscan = None
-            elif time.time() >= wxscan["until"]:
-                finish_scan()
 
         # ---- draw ----
         buttons.clear()                             # only what is drawn this frame can be clicked
@@ -802,6 +840,15 @@ def main():
                 lab = f_sm.render(name, True, (250, 230, 120) if hz == st["freq"] else DIM)
                 y = SY0 + (82 if name.endswith("R") or (band == "gmrs" and int(name) >= 15) else 64)
                 scr.blit(lab, (x - lab.get_width() / 2, y))         # GMRS: 12.5 kHz apart, so two rows
+        offv = [(n, hz) for n, hz in channel_labels(band) if not PX + 10 <= PX + (hz - f0) / vr * PW <= PX + PW - 10]
+        if offv and band != "wx":                                    # channels outside the view (MURS 4-5 sit 2.7
+            below = [n for n, hz in offv if hz < f0]                 # MHz above 1-3) are named at that edge
+            above = [n for n, hz in offv if hz >= f0]
+            for names, left in ((below, True), (above, False)):
+                if names:
+                    shown = " ".join(names[:10]) + (" ..." if len(names) > 10 else "")
+                    lab = f_sm.render(("< ch " + shown) if left else ("ch " + shown + " >"), True, (250, 230, 120))
+                    scr.blit(lab, (PX + 8 if left else PX + PW - 8 - lab.get_width(), SY0 + 46))
         scr.blit(wf, (PX, WY0))
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
@@ -809,9 +856,8 @@ def main():
             scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY1 - 28))
         draw_button("auto", (PX + PW - 136, SY1 - 34, 130, 28), "Tuning..." if auto is not None else "Auto tune",
                     on=auto is not None)
-        if wx:
-            draw_button("scan", (PX + PW - 96, SY0 + 6, 90, 28), "Scanning" if wxscan is not None else "Scan",
-                        on=wxscan is not None)
+        draw_button("scan", (PX + PW - 252, SY1 - 34, 110, 28), "Stop scan" if scan is not None else "Scan",
+                    on=scan is not None)
         if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
@@ -836,10 +882,9 @@ def main():
             dongle_text(dongles) or "no dongle", rx.tuner or "-", model.replace("Raspberry Pi ", "Pi "),
             s["fft_ms"], s["audio_ms"], s["dropped"], s["audio_dropped"], temp_c, tier)
         scr.blit(f_sm.render(info, True, DIM), (PX, WY1 + 12))
-        lead = "Arrows tune/step   F type channel or MHz   S scan" if wx else \
-            "Arrows tune/step   F type channel or MHz" if band in CHANNEL_TYPING else \
+        lead = "Arrows tune/step   F type channel or MHz" if band in CHANNEL_TYPING else \
             "Arrows tune/step   F type %s" % ("kHz" if am else "MHz")
-        scr.blit(f_sm.render(lead + "   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
+        scr.blit(f_sm.render(lead + "   S scan   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
                              "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
         if s["clip_pct"] > OVERLOAD_PCT and rx.status == "receiving":
             scr.blit(f_mid.render("INPUT OVERLOAD (%.2f %% clipped) - press Gain -" % s["clip_pct"], True,

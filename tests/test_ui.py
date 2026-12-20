@@ -147,28 +147,6 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
             self.assertEqual(state(d)["freq"], 162_451_000)
 
-    def test_scan_tunes_to_the_strongest_weather_channel(self):
-        with tempfile.TemporaryDirectory() as d:
-            r = run_app("%s m m %s" % (self.WX_BTN, self.SCAN_BTN), d, seconds=10)
-            self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
-            self.assertIn("wx scan start", r.stdout)
-            self.assertEqual(state(d)["freq"], 162_450_000)         # the simulator's strong channel, WX3 (WX7 is weaker)
-            m = re.search(r"wx scan (.*) noise", r.stdout)
-            self.assertIsNotNone(m, r.stdout[-800:])
-            lv = {int(a): float(b) for a, b in re.findall(r"WX(\d):([+-][\d.]+)", m.group(1))}
-            self.assertEqual(sorted(lv), [1, 2, 3, 4, 5, 6, 7])
-            self.assertGreater(lv[3], 20)
-            self.assertGreater(lv[7], 10)
-            self.assertLess(lv[3] - lv[7], 30)
-            for ch in (1, 2, 4, 5, 6):
-                self.assertLess(lv[ch], 3.0, "WX%d" % ch)
-
-    def test_scan_does_nothing_outside_the_weather_band(self):
-        with tempfile.TemporaryDirectory() as d:
-            r = run_app("%s s" % self.SCAN_BTN, d, seconds=7)                           # the button is hidden; S is ignored
-            self.assertEqual(r.returncode, 0)
-            self.assertNotIn("wx scan", r.stdout)
-            self.assertEqual(state(d)["band"], "fm")
 
     def test_am_tuning_stops_just_past_the_us_band_edges_and_the_step_can_change(self):
         with tempfile.TemporaryDirectory() as d:
