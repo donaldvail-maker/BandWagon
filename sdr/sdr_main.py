@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""SDR receiver: spectrum and waterfall for an RTL-SDR, with FM, AM, weather-radio, US CB (AM or FM) and US ham band
-(USB, LSB, AM or FM) audio. Receive only, nothing here transmits. Keys: Left/Right tune by the step (1 Hz to 1 MHz,
-every band), Up/Down change the step, F type a frequency (MHz; kHz on AM; channel 1-7 or MHz on weather, channel 1-40
-or MHz on CB), B next band, S scan the weather channels, PgUp/PgDn gain, A auto gain, , and . move the dB range, Esc
-close the ham band menu or quit to the launcher. Mouse: click a signal to tune to it, wheel tunes by the step; the HAM
-button opens a menu with one button per ham band."""
+"""SDR receiver: spectrum and waterfall for an RTL-SDR, with FM, AM, weather-radio, US CB (AM or FM), US ham band
+(USB, LSB, AM or FM) and shortwave (AM, USB or LSB) audio. Receive only, nothing here transmits. Keys: Left/Right tune
+by the step (1 Hz to 1 MHz, every band), Up/Down change the step, F type a frequency (MHz; kHz on AM; channel 1-7 or
+MHz on weather, channel 1-40 or MHz on CB), B next band, S scan the weather channels, T auto tune (to the strongest
+signal in view), PgUp/PgDn gain, A auto gain, , and . move the dB range, Esc close a band menu or quit to the
+launcher. Mouse: click a signal to tune to it, wheel tunes by the step; the HAM and SW buttons open a menu with one
+button per band. The ham and shortwave bands show the whole band (1.92 MHz of it at most) in the picture."""
 import json
 import os
 import signal
@@ -65,7 +66,31 @@ for _k, _lab, _lo, _hi, _f, _m, _s in HAM_BANDS:
     BANDS[_k] = {"label": _lab, "lo": _lo, "hi": _hi, "freq": _f, "step": _s, "grid": None, "modes": HAM_MODES,
                  "mode": _m, "group": "ham"}
 HAM_KEYS = [h[0] for h in HAM_BANDS]
-BAND_ORDER = ["fm", "am", "wx", "cb", "ham"]     # the B key goes round in this order ("ham": the last ham band used)
+SW_MODES = ("am", "usb", "lsb")
+# The shortwave broadcast bands (ITU), plus all of shortwave in one band, 1.7 to 30 MHz, to tune anywhere in it
+SW_BANDS = [
+    ("sw120", "120 m", 2_300_000, 2_495_000, 2_400_000, "am", 5000),
+    ("sw90", "90 m", 3_200_000, 3_400_000, 3_300_000, "am", 5000),
+    ("sw75", "75 m", 3_900_000, 4_000_000, 3_950_000, "am", 5000),
+    ("sw60", "60 m", 4_750_000, 5_060_000, 4_900_000, "am", 5000),
+    ("sw49", "49 m", 5_900_000, 6_200_000, 6_000_000, "am", 5000),
+    ("sw41", "41 m", 7_200_000, 7_450_000, 7_350_000, "am", 5000),
+    ("sw31", "31 m", 9_400_000, 9_900_000, 9_600_000, "am", 5000),
+    ("sw25", "25 m", 11_600_000, 12_100_000, 11_800_000, "am", 5000),
+    ("sw22", "22 m", 13_570_000, 13_870_000, 13_700_000, "am", 5000),
+    ("sw19", "19 m", 15_100_000, 15_800_000, 15_400_000, "am", 5000),
+    ("sw16", "16 m", 17_480_000, 17_900_000, 17_700_000, "am", 5000),
+    ("sw15", "15 m", 18_900_000, 19_020_000, 18_950_000, "am", 5000),
+    ("sw13", "13 m", 21_450_000, 21_850_000, 21_600_000, "am", 5000),
+    ("sw11", "11 m", 25_670_000, 26_100_000, 25_800_000, "am", 5000),
+    ("swall", "All SW", 1_700_000, 30_000_000, 9_600_000, "am", 5000),
+]
+for _k, _lab, _lo, _hi, _f, _m, _s in SW_BANDS:
+    BANDS[_k] = {"label": _lab, "lo": _lo, "hi": _hi, "freq": _f, "step": _s, "grid": None, "modes": SW_MODES,
+                 "mode": _m, "group": "sw"}
+# the band buttons that open a menu: name, menu title, the bands in it, the one used when nothing was saved
+GROUPS = {"ham": ("Ham bands (US)", HAM_BANDS, "ham20"), "sw": ("Shortwave broadcast bands", SW_BANDS, "sw31")}
+BAND_ORDER = ["fm", "am", "wx", "cb", "ham", "sw"]   # the B key goes round in this order (ham / sw: the last one used)
 MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB"}
 # the part of the view a mode listens to, Hz from the tuned frequency (drawn as two dim lines)
 EDGES = {"am": (-5000, 5000), "wx": (-8500, 8500), "nfm": (-8000, 8000), "cbfm": (-5000, 5000),
@@ -83,8 +108,14 @@ def is_ham(band):
 
 
 def group_of(band):
-    """The band button a band belongs to: "ham" for every ham band, else the band itself."""
-    return "ham" if is_ham(band) else band
+    """The band button a band belongs to: "ham" for every ham band, "sw" for shortwave, else the band itself."""
+    return BANDS.get(band, {}).get("group") or band if isinstance(band, str) else band
+
+
+def rx_view(band):
+    """The ham and shortwave bands are shown whole (the wide view): their (lo, hi). None for the others."""
+    b = BANDS[band]
+    return (b["lo"], b["hi"]) if b.get("group") in GROUPS else None
 
 
 def rx_mode(st, band=None):
@@ -93,6 +124,44 @@ def rx_mode(st, band=None):
     return st["modes"][band] if "modes" in BANDS[band] else band
 SCAN_MIN_DB = 6.0               # a weather channel counts as received when it stands this far above the noise
 SCAN_SECONDS = 1.6              # how long a scan averages the spectrum
+AUTO_SECONDS = 1.2              # auto tune: how long it averages the spectrum
+AUTO_MIN_DB = 8.0               # and how far above the noise a signal must stand to be tuned to
+AUTO_DC_GUARD = 5000            # it never picks the dongle's own DC spike (this close to the dongle's center)
+AUTO_EDGE = 0.45                # nor the rolled-off edges of the view (beyond this fraction of the rate)
+
+
+def find_strongest(row_db, center, rate, lo, hi):
+    """The strongest signal in one averaged spectrum row (dB bins, lowest frequency first), inside the band lo..hi,
+    away from the DC spike and the edges. Returns (frequency Hz, dB above the noise) or None when nothing qualifies.
+    The frequency is refined between bins (a parabola through the peak and its neighbours)."""
+    row = np.asarray(row_db, dtype=np.float64)
+    n = len(row)
+    freqs = center + (np.arange(n) - n // 2) * (rate / n)
+    ok = (freqs >= lo) & (freqs <= hi) & (np.abs(freqs - center) > max(AUTO_DC_GUARD, 2 * rate / n)) \
+        & (np.abs(freqs - center) < AUTO_EDGE * rate)
+    if ok.sum() < 3:
+        return None
+    noise = float(np.percentile(row[ok], 30))
+    i = int(np.argmax(np.where(ok, row, -1e9)))
+    f = freqs[i]
+    if 0 < i < n - 1:
+        a, b, c = row[i - 1], row[i], row[i + 1]
+        den = a - 2 * b + c
+        if den < 0:
+            f += 0.5 * (a - c) / den * (rate / n)
+    return float(f), float(row[i] - noise)
+
+
+def auto_target(f, mode):
+    """Where to tune for a signal peak at f: broadcast FM on its 100 kHz channel; SSB with the dial 1 kHz off the
+    peak (the voice sits above the dial on USB, below it on LSB); the others on the carrier, to 100 Hz."""
+    if mode == "fm":
+        return round(f / 100_000) * 100_000
+    if mode == "usb":
+        return round((f - 1000) / 100) * 100
+    if mode == "lsb":
+        return round((f + 1000) / 100) * 100
+    return round(f / 100) * 100
 
 
 def snap(hz, band):
@@ -128,7 +197,7 @@ def load_state(path):
     st = {"band": "fm", "freq": 100_000_000, "gain": 20.7, "step": 100000, "floor": -80.0, "top": -20.0,
           "volume": 0.7, "muted": False, "squelch": None,
           "bands": {k: {"freq": b["freq"], "step": b["step"]} for k, b in BANDS.items()},
-          "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20"}
+          "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31"}
     try:
         with open(path) as f:
             st.update({k: v for k, v in json.load(f).items() if k in st})
@@ -163,10 +232,11 @@ def load_state(path):
         st["squelch"] = None
     saved = st["modes"] if isinstance(st["modes"], dict) else {}
     st["modes"] = {k: saved[k] if saved.get(k) in b["modes"] else b["mode"] for k, b in BANDS.items() if "modes" in b}
-    if is_ham(st["band"]):
-        st["ham"] = st["band"]
-    elif not is_ham(st["ham"]):
-        st["ham"] = "ham20"
+    for g, (_t, _bands, first) in GROUPS.items():       # the last band used in each menu
+        if group_of(st["band"]) == g:
+            st[g] = st["band"]
+        elif not (isinstance(st[g], str) and group_of(st[g]) == g):
+            st[g] = first
     return st
 
 
@@ -282,7 +352,7 @@ def main():
         log("SIMULATED dongle (SDR_SIMULATE is set)")
     rx = receiver.Receiver(rate=RATE, fft_n=1024, row_hz=row_hz, enable_audio=True, device_factory=factory)
     rx.volume, rx.muted, rx.squelch_db = st["volume"], st["muted"], st["squelch"]
-    rx.set_mode(rx_mode(st), st["freq"])
+    rx.set_mode(rx_mode(st), st["freq"], view=rx_view(st["band"]))
     rx.set_gain(st["gain"])
     rx.start()
     watcher = dongle.Watcher()
@@ -316,12 +386,12 @@ def main():
             return
         st["bands"][st["band"]] = {"freq": st["freq"], "step": st["step"]}       # remember where this band was
         st["band"] = name
-        if is_ham(name):
-            st["ham"] = name                                          # the B key comes back to this ham band
+        if group_of(name) in GROUPS:
+            st[group_of(name)] = name                                 # the B key comes back to this ham / SW band
         mem = st["bands"][name]
         st["freq"], st["step"] = mem["freq"], mem["step"]
         entering = None
-        rx.set_mode(rx_mode(st), st["freq"])                          # mode and frequency change together
+        rx.set_mode(rx_mode(st), st["freq"], view=rx_view(name))     # mode, frequency and view change together
         log("band", name, "freq", st["freq"], "mode", rx_mode(st))
         dirty_at = time.time()
 
@@ -363,8 +433,9 @@ def main():
         dirty_at = time.time()
 
     wxscan = None                                   # {"until": time, "rows": [...]} while a weather scan is averaging
+    auto = None                                     # {"until": time, "rows": [...], "center", "rate"} while auto tuning
     note = ["", 0.0]                                # a short message over the spectrum: [text, show until]
-    hammenu = False                                 # the ham band menu is open
+    menu = None                                     # the band menu that is open: None, "ham" or "sw"
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
@@ -396,6 +467,44 @@ def main():
         else:
             say("No weather signal found (best: WX%d, %+.0f dB)" % (best + 1, levels[best]))
 
+    def start_auto():
+        """Average the spectrum for a moment, then tune to the strongest signal in view (inside the band)."""
+        nonlocal auto
+        if auto is not None:
+            return
+        auto = {"until": time.time() + AUTO_SECONDS, "rows": [], "center": None, "rate": None}
+        say("Auto tune: looking for the strongest signal...", 30.0)
+        log("auto tune start")
+
+    def finish_auto():
+        nonlocal auto
+        a, auto = auto, None
+        if len(a["rows"]) < 3:
+            say("No radio data - is the dongle connected?")
+            log("auto tune: only", len(a["rows"]), "rows")
+            return
+        avg = 10.0 * np.log10((10.0 ** (np.asarray(a["rows"], dtype=np.float64) / 10.0)).mean(axis=0))
+        b = BANDS[st["band"]]
+        found = find_strongest(avg, a["center"], a["rate"], b["lo"], b["hi"])
+        if found is None or found[1] < AUTO_MIN_DB:
+            say("No signal found in view" + (" (best %+.0f dB over the noise)" % found[1] if found else ""))
+            log("auto tune: nothing", found)
+            return
+        retune(auto_target(found[0], rx_mode(st)))
+        log("auto tune: peak %.0f Hz %+.1f dB -> %d" % (found[0], found[1], st["freq"]))
+        say("Tuned to the strongest signal (%+.0f dB over the noise)" % found[1])
+
+    def open_menu(g):
+        nonlocal menu
+        menu = g
+        log("%s menu open" % g)
+
+    def close_menu():
+        nonlocal menu
+        if menu:
+            log("%s menu closed" % menu)
+        menu = None
+
     buttons = {}                                    # name -> Rect, rebuilt every frame by draw_button
 
     def draw_button(name, rect, label, on=False):
@@ -407,21 +516,23 @@ def main():
         scr.blit(t, (r.centerx - t.get_width() // 2, r.centery - t.get_height() // 2))
 
     def click_button(pos):
-        nonlocal hammenu
-        if hammenu:                                 # while the menu is open only its own buttons, and HAM, work
+        if menu:                                    # while a menu is open only its own buttons, HAM and SW work
             for name, r in buttons.items():
-                if r.collidepoint(pos) and (name.startswith("hamband-") or name in ("hamclose", "band-ham")):
-                    if name.startswith("hamband-"):
+                if r.collidepoint(pos) and (name.startswith("grpband-") or name in ("menuclose", "band-ham", "band-sw")):
+                    other = name[5:] if name in ("band-ham", "band-sw") and name[5:] != menu else None
+                    if name.startswith("grpband-"):
                         switch_band(name[8:])
-                    log("ham menu closed")
-                    hammenu = False
+                    close_menu()
+                    if other:
+                        open_menu(other)            # HAM while the SW menu is open (or the other way): that menu
                     return True
             return True                             # any other click is ignored, so it cannot retune by accident
         for name, r in buttons.items():
             if r.collidepoint(pos):
-                if name == "band-ham":
-                    hammenu = True
-                    log("ham menu open")
+                if name in ("band-ham", "band-sw"):
+                    open_menu(name[5:])
+                elif name == "auto":
+                    start_auto()
                 elif name.startswith("mode-"):
                     set_band_mode(name[5:])
                 elif name == "vol-":
@@ -489,9 +600,8 @@ def main():
                         entering = entering[:-1]
                     elif ev.unicode and ev.unicode in "0123456789." and len(entering) < 12:
                         entering += ev.unicode
-                elif k == pygame.K_ESCAPE and hammenu:
-                    hammenu = False
-                    log("ham menu closed")
+                elif k == pygame.K_ESCAPE and menu:
+                    close_menu()
                 elif k == pygame.K_ESCAPE:
                     code = 0
                 elif k == pygame.K_LEFT:
@@ -518,14 +628,16 @@ def main():
                     entering = ""
                 elif k == pygame.K_b:
                     nxt = BAND_ORDER[(BAND_ORDER.index(group_of(st["band"])) + 1) % len(BAND_ORDER)]
-                    switch_band(st["ham"] if nxt == "ham" else nxt)
+                    switch_band(st[nxt] if nxt in GROUPS else nxt)
                 elif k == pygame.K_s:
                     start_scan()
+                elif k == pygame.K_t:
+                    start_auto()
                 elif k == pygame.K_COMMA:
                     st["floor"] -= 5; st["top"] -= 5
                 elif k == pygame.K_PERIOD:
                     st["floor"] += 5; st["top"] += 5
-            elif ev.type == pygame.MOUSEWHEEL and entering is None and not hammenu:
+            elif ev.type == pygame.MOUSEWHEEL and entering is None and not menu:
                 retune(st["freq"] + ev.y * st["step"])
             elif ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1 and entering is None and click_button(ev.pos):
                 pass
@@ -555,6 +667,12 @@ def main():
             wf.blit(row_surf, (0, 0))
             if wxscan is not None and c == receiver.WX_CENTER:     # rows from the weather view only
                 wxscan["rows"].append(row)
+            if auto is not None:                                   # rows from one view only (a retune starts over)
+                if auto["center"] != c or auto["rate"] != rx.row_rate:
+                    auto["center"], auto["rate"], auto["rows"] = c, rx.row_rate, []
+                auto["rows"].append(row)
+        if auto is not None and time.time() >= auto["until"]:
+            finish_auto()
         if wxscan is not None:
             if st["band"] != "wx":                                  # left the band mid-scan: drop it
                 wxscan = None
@@ -566,6 +684,7 @@ def main():
         scr.fill(BG)
         band = st["band"]
         am, wx, cb, ham = band == "am", band == "wx", band == "cb", is_ham(band)
+        grp = group_of(band) if group_of(band) in GROUPS else None
         mode = rx_mode(st)
         scr.blit(f_big.render(readout_text(st["freq"], band), True, FG), (50, 18))
         stat_col = GOOD if rx.status == "receiving" else WARN
@@ -578,8 +697,9 @@ def main():
         draw_button("band-am", (978, 16, 74, 40), "AM", on=am)
         draw_button("band-fm", (1062, 16, 74, 40), "FM", on=band == "fm")
         draw_button("band-wx", (1146, 16, 74, 40), "WX", on=wx)
+        draw_button("band-sw", (978, 60, 74, 28), "SW", on=grp == "sw" or menu == "sw")
         draw_button("band-cb", (1062, 60, 74, 28), "CB", on=cb)
-        draw_button("band-ham", (1146, 60, 74, 28), "HAM", on=ham or hammenu)
+        draw_button("band-ham", (1146, 60, 74, 28), "HAM", on=ham or menu == "ham")
 
         pygame.draw.rect(scr, (8, 10, 16), (PX, SY0, PW, SY1 - SY0))
         for db in range(-100, 1, 10):
@@ -630,15 +750,17 @@ def main():
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
         if rx.direct and rx.status == "receiving":                # not a V4: HF comes in by direct sampling
-            scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY0 + 36))
+            scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY1 - 28))
+        draw_button("auto", (PX + PW - 136, SY1 - 34, 130, 28), "Tuning..." if auto is not None else "Auto tune",
+                    on=auto is not None)
         if wx:
             draw_button("scan", (PX + PW - 96, SY0 + 6, 90, 28), "Scanning" if wxscan is not None else "Scan",
                         on=wxscan is not None)
         if "modes" in BANDS[band]:                                   # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
-            if ham:
-                tag = f_mid.render("Ham " + BANDS[band]["label"], True, (250, 230, 120))
+            if grp:
+                tag = f_mid.render(("Ham " if ham else "SW ") + BANDS[band]["label"], True, (250, 230, 120))
                 scr.blit(tag, (x - 14 - tag.get_width(), SY0 + 10))
             for m in ms:
                 draw_button("mode-" + m, (x, SY0 + 6, 62, 28), MODE_LABEL[m], on=m == mode)
@@ -648,7 +770,7 @@ def main():
             scr.blit(f_big.render("Tune to (%s): " % TYPE_PROMPT.get(band, "MHz") + entering + "_", True,
                                   (250, 230, 120)),
                      (PX + 14, SY0 + 32))
-        elif note[0] and time.time() < note[1] and (wx or wxscan is not None):
+        elif note[0] and time.time() < note[1]:
             scr.blit(f_mid.render(note[0], True, (250, 230, 120)), (PX + 12, SY0 + 36))
 
         temp = read_first("/sys/class/thermal/thermal_zone0/temp")
@@ -661,8 +783,8 @@ def main():
         lead = "Arrows tune/step   F type channel or MHz   S scan" if wx else \
             "Arrows tune/step   F type channel or MHz" if cb else \
             "Arrows tune/step   F type %s" % ("kHz" if am else "MHz")
-        scr.blit(f_sm.render(lead + "   B band   PgUp/PgDn gain   A auto   -/= volume   M mute   [ ] squelch   "
-                             "click to tune   Esc back", True, DIM), (PX, SH - 28))
+        scr.blit(f_sm.render(lead + "   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
+                             "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
         if s["max_abs"] > 0.97:
             scr.blit(f_mid.render("INPUT OVERLOAD - lower the gain", True, (250, 90, 90)), (PX + 12, SY0 + 8))
         # audio row: volume - / + , mute, squelch - / + (all clickable), output state, level meter
@@ -682,18 +804,19 @@ def main():
         else:
             scr.blit(f_mid.render("NO SOUND OUTPUT" if ast == "no audio device" else "Audio: " + ast, True, WARN),
                      (640, 66))
-        pygame.draw.rect(scr, (30, 38, 52), (850, 68, 196, 14))
+        pygame.draw.rect(scr, (30, 38, 52), (850, 68, 116, 14))
         lvl = min(max((s["level_db"] + 60.0) / 60.0, 0.0), 1.0) if not st["muted"] else 0.0
-        pygame.draw.rect(scr, (110, 220, 140) if s["gate"] else (120, 100, 70), (850, 68, int(196 * lvl), 14))
-        if hammenu:                                                  # the ham band menu, over the plot
+        pygame.draw.rect(scr, (110, 220, 140) if s["gate"] else (120, 100, 70), (850, 68, int(116 * lvl), 14))
+        if menu:                                                     # the ham / shortwave band menu, over the plot
+            title, entries, _first = GROUPS[menu]
             pygame.draw.rect(scr, (22, 28, 40), HAM_PANEL, border_radius=8)
             pygame.draw.rect(scr, (96, 116, 148), HAM_PANEL, 1, border_radius=8)
-            scr.blit(f_mid.render("Ham bands (US)", True, FG), (HAM_PANEL.x + 24, HAM_PANEL.y + 16))
-            draw_button("hamclose", (HAM_PANEL.right - 112, HAM_PANEL.y + 10, 100, 32), "Close")
-            for i, (k, lab, lo, hi, _f, _m, _s) in enumerate(HAM_BANDS):
+            scr.blit(f_mid.render(title, True, FG), (HAM_PANEL.x + 24, HAM_PANEL.y + 16))
+            draw_button("menuclose", (HAM_PANEL.right - 112, HAM_PANEL.y + 10, 100, 32), "Close")
+            for i, (k, lab, lo, hi, _f, _m, _s) in enumerate(entries):
                 bx = HAM_PANEL.x + 29 + (i % 8) * 134
                 by = HAM_PANEL.y + 60 + (i // 8) * 92
-                draw_button("hamband-" + k, (bx, by, 124, 50), lab, on=k == band)
+                draw_button("grpband-" + k, (bx, by, 124, 50), lab, on=k == band)
                 rng = "%g-%g MHz" % (lo / 1e6, hi / 1e6)
                 t = f_sm.render(rng, True, DIM)
                 scr.blit(t, (bx + 62 - t.get_width() // 2, by + 56))

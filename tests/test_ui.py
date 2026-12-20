@@ -79,6 +79,9 @@ class ButtonTests(unittest.TestCase):
             self.assertEqual(state(d)["band"], "ham20")                                # CB, then the last ham band
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
+            self.assertEqual(state(d)["band"], "sw31")                                 # then the last shortwave band
+            r = run_app("b", d, seconds=6)
+            self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "fm")                                   # and round again
 
     def test_wx_button_selects_the_weather_band_at_its_saved_channel(self):

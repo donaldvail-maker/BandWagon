@@ -26,6 +26,28 @@ WX_CENTER = 162_487_500       # MHz): the middle of the gap between WX4 and WX5,
 OFFSET_MODES = ("am", "nfm", "cbfm", "usb", "lsb")
 DIRECT_BELOW = 24_000_000     # a dongle without the V4's upconverter uses direct sampling (Q branch) below this
 MODES = ("fm", "wx") + OFFSET_MODES
+# Wide view (the ham and shortwave bands): the dongle runs at the full rate so the picture shows the whole band, and the
+# software narrows down to the station (shift, filter, keep every 8th sample) before the usual 240 ksps demodulator.
+# The dongle stays where it is while the station is inside the view and clear of the dongle's DC spike.
+WIDE_GUARD = 10_000           # keep the station at least this far from the dongle's center (its DC spike)
+WIDE_EDGE = 0.40              # and inside this fraction of the rate either side of it (the edges roll off)
+KEEP = object()               # set_mode(view=KEEP): leave the view as it is
+
+
+def wide_center(freq, view, rate, current=None):
+    """Where to tune the dongle in the wide view for a station at freq in the band view=(lo, hi). A band that fits
+    is shown whole (the dongle in its middle); a wider one follows the station, retuning only when it leaves the view."""
+    lo, hi = view
+    reach = WIDE_EDGE * rate
+
+    def fits(c):
+        return WIDE_GUARD <= abs(freq - c) <= reach
+    if hi - lo <= 2 * reach - 2 * WIDE_GUARD:
+        c = (lo + hi) // 2 // 1000 * 1000
+        return c if fits(c) else int(freq + 2 * WIDE_GUARD)
+    if current is not None and fits(current):
+        return current
+    return int(freq + AM_OFFSET)
 
 
 def center_for(mode, freq):
@@ -67,7 +89,9 @@ class Receiver:
         self.spec = spectrum.Spectrum(fft_n)
         self._factory = device_factory or self._open_real
         self._lock = threading.Lock()
-        self._want = {"freq": 100_000_000, "gain": None, "mode": "fm"}    # gain None = auto, else dB; mode: MODES
+        self._want = {"freq": 100_000_000, "gain": None, "mode": "fm", "view": None}   # gain None = auto, else dB;
+        # mode: MODES; view: None, or the band (lo, hi) to show whole (wide view, offset modes only)
+        self._pre = None                                     # wide view: (rate, shift mixer, decimator to 240 ksps)
         self._dirty = True
         self._q = queue.Queue(maxsize=3)
         self._aq = queue.Queue(maxsize=10)                   # about a third of a second of radio
@@ -98,9 +122,10 @@ class Receiver:
                        if self.audio is not None else {})
         self.wfm = self.demods.get("fm")
 
-    def block_for(self, mode):
+    @staticmethod
+    def block_for(rate):
         """Bytes per read: always about 34 ms of radio."""
-        return max(BLOCK_BYTES * self.rates[mode] // RATE, 16384)
+        return max(BLOCK_BYTES * rate // RATE, 16384)
 
     # ---- control (any thread) ----
     def set_freq(self, hz):
@@ -108,15 +133,18 @@ class Receiver:
             self._want["freq"] = int(hz)
             self._dirty = True
 
-    def set_mode(self, mode, freq=None):
+    def set_mode(self, mode, freq=None, view=KEEP):
         """Switch the demodulator (one of MODES), optionally with a new frequency in the same step, so the radio
-        data that follows is always decoded with the mode it was tuned for."""
+        data that follows is always decoded with the mode it was tuned for. view: the band (lo, hi) to show whole,
+        None for the normal narrow view, KEEP to leave it."""
         if mode not in MODES:
             raise ValueError("mode must be one of " + ", ".join(MODES))
         with self._lock:
             self._want["mode"] = mode
             if freq is not None:
                 self._want["freq"] = int(freq)
+            if view is not KEEP:
+                self._want["view"] = tuple(view) if view else None
             self._dirty = True
 
     def set_gain(self, db):
@@ -169,8 +197,11 @@ class Receiver:
         "moved": True when the dongle was retuned or its rate changed (the buffered samples are then stale).
         Changing the weather channel only changes the digital shift, so the dongle is left alone."""
         w = self.want()
-        w["rate"] = self.rates[w["mode"]]
-        w["center"] = center_for(w["mode"], w["freq"])
+        wide = w["view"] is not None and w["mode"] in OFFSET_MODES
+        w["rate"] = self.rate if wide else self.rates[w["mode"]]
+        w["center"] = (wide_center(w["freq"], w["view"], self.rate,
+                                   self._dev_center if self._dev_rate == self.rate else None)
+                       if wide else center_for(w["mode"], w["freq"]))
         w["moved"] = False
         if getattr(dev, "hf_direct", False):             # not a V4: HF by direct sampling, set before the tuning
             ds = 2 if w["center"] < DIRECT_BELOW else 0
@@ -235,7 +266,7 @@ class Receiver:
                     center, mode, rate, freq = w["center"], w["mode"], w["rate"], w["freq"]
                     if w["moved"]:
                         dev.reset_buffer()
-                raw = dev.read(self.block_for(mode))
+                raw = dev.read(self.block_for(rate))
             except Exception as e:                           # noqa: BLE001 - unplug, USB reset ...
                 log("read failed:", e)
                 self.status = "dongle lost"
@@ -251,7 +282,7 @@ class Receiver:
             self.stats["blocks"] += 1
             self.stats["dropped"] += offer(self._q, (center, raw, rate))
             if self.audio is not None:
-                self.stats["audio_dropped"] += offer(self._aq, (center, raw, mode, freq))
+                self.stats["audio_dropped"] += offer(self._aq, (center, raw, mode, freq, rate))
         if dev is not None:
             try:
                 dev.close()
@@ -283,20 +314,43 @@ class Receiver:
                 self._rows.append((center, row))
         log("fft stopped")
 
+    def _wide_pre(self, rate):
+        """The wide view's first stage at this rate: a shift, then a low-pass and every (rate / 240 k)-th sample. The
+        station sits 30 kHz below the middle (+-8 kHz at most), so the filter has to be flat to 40 kHz and stop only
+        what would fold back onto it after keeping 1 in 8: 200 kHz and up. Everything else the demodulator filters
+        out itself. That allows a short filter (about 40 taps)."""
+        if self._pre is None or self._pre[0] != rate:
+            taps = demod.lowpass(int(3.3 * rate / 160_000) | 1, 120_000, rate)
+            self._pre = (rate, demod.Mixer(rate), demod.FirDecimator(taps, rate // AM_RATE, np.complex64))
+        return self._pre
+
     def _audio(self):
         last = None
         while not self._stop.is_set():
             try:
-                center, raw, mode, freq = self._aq.get(timeout=0.2)
+                center, raw, mode, freq, rate = self._aq.get(timeout=0.2)
             except queue.Empty:
                 continue
             dm = self.demods[mode]
-            if (center, mode, freq) != last:                 # retuned / new band / new channel: the filters remember
+            wide = mode in OFFSET_MODES and rate != AM_RATE
+            if (center, mode, freq, rate) != last:           # retuned / new band / new channel: the filters remember
                 dm.reset()                                   # the old one, and the digital shift may have changed
-                dm.tune(center, freq)
-                last = (center, mode, freq)
+                if wide:                                     # first bring the data to what a 240 ksps dongle tuned
+                    pre = self._wide_pre(rate)               # AM_OFFSET above the station would give. The fast
+                    want = center - freq - AM_OFFSET         # shift is rounded to whole kHz (a short table at the
+                    coarse = int(round(want / 1000.0)) * 1000    # full rate); the slow one takes the rest
+                    pre[1].set_shift(coarse)
+                    pre[1].reset()
+                    pre[2].reset()
+                    dm.tune(freq + AM_OFFSET + (want - coarse), freq)
+                else:
+                    dm.tune(center, freq)
+                last = (center, mode, freq, rate)
             t0 = time.perf_counter()
-            a = dm.process(spectrum.iq_from_bytes(raw))
+            iq = spectrum.iq_from_bytes(raw)
+            if wide:
+                iq = self._pre[2].process(self._pre[1].process(iq))
+            a = dm.process(iq)
             if len(a) == 0:
                 continue
             gate = self.squelch_db is None or dm.power_db >= self.squelch_db
