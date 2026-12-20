@@ -141,13 +141,25 @@ class ShortwaveTableTests(unittest.TestCase):
         for k, lab, lo, hi, f, m, s in sdr_main.SW_BANDS:
             self.assertTrue(lo < f < hi, k)
             self.assertEqual(sdr_main.group_of(k), "sw")
-            self.assertEqual(sdr_main.rx_view(k), (lo, hi))
+            vlo, vhi = sdr_main.rx_view(k)
+            self.assertTrue(vlo < lo and vhi > hi, k)                     # shown a little past both edges
         b = sdr_main.BANDS
         self.assertEqual((b["sw31"]["lo"], b["sw31"]["hi"]), (9_400_000, 9_900_000))
         self.assertEqual((b["swall"]["lo"], b["swall"]["hi"]), (1_700_000, 30_000_000))
         self.assertEqual(b["sw49"]["modes"], ("am", "usb", "lsb"))
-        self.assertEqual(sdr_main.rx_view("ham20"), (14_000_000, 14_350_000))
+        self.assertEqual(sdr_main.rx_view("ham20"), (13_965_000, 14_385_000))
         self.assertIsNone(sdr_main.rx_view("cb"))
+
+    def test_every_band_tunes_a_little_past_its_edges(self):
+        self.assertEqual(sdr_main.limits("ham60"), (5_305_500, 5_431_500))      # at least 25 kHz
+        self.assertEqual(sdr_main.limits("cb"), (26_915_000, 27_455_000))       # 10 % of 450 kHz
+        self.assertEqual(sdr_main.limits("ham2"), (143_600_000, 148_400_000))
+        self.assertEqual(sdr_main.limits("wx"), (162_375_000, 162_600_000))     # none: its view ends there
+        self.assertEqual(sdr_main.snap(14_380_000, "ham20"), 14_380_000)
+        self.assertEqual(sdr_main.snap(14_500_000, "ham20"), 14_385_000)
+        for k in sdr_main.BANDS:
+            lo, hi = sdr_main.limits(k)
+            self.assertTrue(sdr_main.FMIN <= lo <= sdr_main.BANDS[k]["lo"] < sdr_main.BANDS[k]["hi"] <= hi <= sdr_main.FMAX)
         self.assertIsNone(sdr_main.rx_view("am"))
 
     def test_saved_shortwave_band_is_checked(self):

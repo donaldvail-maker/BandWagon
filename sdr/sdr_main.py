@@ -112,10 +112,22 @@ def group_of(band):
     return BANDS.get(band, {}).get("group") or band if isinstance(band, str) else band
 
 
-def rx_view(band):
-    """The ham and shortwave bands are shown whole (the wide view): their (lo, hi). None for the others."""
+MARGIN = 0.10                   # tuning goes this share of the band's width past each edge (at least MARGIN_MIN)
+MARGIN_MIN = 25_000
+
+
+def limits(band):
+    """How far tuning goes in a band: its official edges plus a margin each side, to hear just past them (10 % of the
+    band's width, at least 25 kHz). Weather has none: its edges already sit 25 kHz past WX1 and WX7, and its fixed view
+    ends there."""
     b = BANDS[band]
-    return (b["lo"], b["hi"]) if b.get("group") in GROUPS else None
+    m = 0 if band == "wx" else max(int((b["hi"] - b["lo"]) * MARGIN), MARGIN_MIN)
+    return max(b["lo"] - m, FMIN), min(b["hi"] + m, FMAX)
+
+
+def rx_view(band):
+    """The ham and shortwave bands are shown whole (the wide view), margins included. None for the others."""
+    return limits(band) if BANDS[band].get("group") in GROUPS else None
 
 
 def rx_mode(st, band=None):
@@ -171,7 +183,8 @@ def snap(hz, band):
     hz = int(round(hz))
     if b["grid"]:
         hz = int(round(hz / b["grid"])) * b["grid"]
-    return min(max(hz, b["lo"]), b["hi"])
+    lo, hi = limits(band)
+    return min(max(hz, lo), hi)
 GAINS = [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8,
          33.8, 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6]
 BG, FG, DIM, GOOD, WARN = (12, 16, 24), (225, 232, 245), (130, 142, 165), (110, 220, 140), (240, 170, 90)
@@ -211,7 +224,7 @@ def load_state(path):
         st["step"] = BANDS[st["band"]]["step"]
     # keep the live frequency inside its band, and the other band's remembered values sane
     b = BANDS[st["band"]]
-    if not b["lo"] <= st["freq"] <= b["hi"]:
+    if not limits(st["band"])[0] <= st["freq"] <= limits(st["band"])[1]:
         st["freq"], st["step"] = b["freq"], b["step"]
     st["freq"] = snap(st["freq"], st["band"])
     if b["grid"]:
@@ -221,7 +234,7 @@ def load_state(path):
     for k, bb in BANDS.items():
         m = mem.get(k) if isinstance(mem.get(k), dict) else {}
         f, s = m.get("freq"), m.get("step")
-        ok = isinstance(f, (int, float)) and bb["lo"] <= f <= bb["hi"]
+        ok = isinstance(f, (int, float)) and limits(k)[0] <= f <= limits(k)[1]
         st["bands"][k] = {"freq": snap(f, k) if ok else bb["freq"],
                           "step": bb["step"] if bb["grid"] or s not in STEPS else s}
     try:
@@ -486,7 +499,7 @@ def main():
             return
         avg = 10.0 * np.log10((10.0 ** (np.asarray(a["rows"], dtype=np.float64) / 10.0)).mean(axis=0))
         b = BANDS[st["band"]]
-        found = find_strongest(avg, a["center"], a["rate"], b["lo"], b["hi"])
+        found = find_strongest(avg, a["center"], a["rate"], *limits(st["band"]))
         if found is None or found[1] < AUTO_MIN_DB:
             say("No signal found in view" + (" (best %+.0f dB over the noise)" % found[1] if found else ""))
             log("auto tune: nothing", found)
@@ -743,6 +756,11 @@ def main():
             for e in EDGES[mode]:                                    # AM 10 kHz wide, weather about 17 kHz, SSB one side
                 ex = PX + (st["freq"] + e - f0) / vr * PW
                 pygame.draw.line(scr, (110, 60, 60), (ex, SY0), (ex, WY1))
+        for edge in (BANDS[band]["lo"], BANDS[band]["hi"]):          # the band's official edges, dashed amber:
+            ex = PX + (edge - f0) / vr * PW                           # tuning goes a little past them
+            if PX <= ex <= PX + PW and band != "wx":
+                for y in range(SY0, SY1, 12):
+                    pygame.draw.line(scr, (200, 150, 60), (ex, y), (ex, y + 6))
         pygame.draw.line(scr, (200, 70, 70), (cx, SY0), (cx, WY1))
         if wx or cb:                                                 # WX1 .. WX7 / CB 1 .. 40 above their channels
             chans = WX_CHANNELS if wx else CB_CHANNELS

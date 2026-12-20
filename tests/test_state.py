@@ -74,12 +74,12 @@ class StateTests(unittest.TestCase):
                          (540_000, 1_700_000, None))
         self.assertEqual(sdr_main.snap(1_013_000, "am"), 1_013_000)
         self.assertEqual(sdr_main.snap(1_017_500, "am"), 1_017_500)
-        self.assertEqual(sdr_main.snap(100_000, "am"), 540_000)                 # below the band
-        self.assertEqual(sdr_main.snap(9_000_000, "am"), 1_700_000)             # above it
+        self.assertEqual(sdr_main.snap(100_000, "am"), 500_000)                 # below the band (and its margin)
+        self.assertEqual(sdr_main.snap(9_000_000, "am"), 1_816_000)             # above it: 1700 kHz + 10 %
         self.assertEqual(sdr_main.snap(1_550_000, "am"), 1_550_000)
         self.assertEqual(sdr_main.snap(98_500_000, "fm"), 98_500_000)           # FM has no channel grid
-        self.assertEqual(sdr_main.snap(50_000_000, "fm"), 76_000_000)
-        self.assertEqual(sdr_main.snap(120_000_000, "fm"), 108_000_000)
+        self.assertEqual(sdr_main.snap(50_000_000, "fm"), 72_800_000)           # 76 MHz less 10 % of the band
+        self.assertEqual(sdr_main.snap(120_000_000, "fm"), 111_200_000)
 
     def test_an_off_channel_am_frequency_and_step_are_kept(self):
         with tempfile.TemporaryDirectory() as d:

@@ -170,16 +170,16 @@ class ButtonTests(unittest.TestCase):
             self.assertNotIn("wx scan", r.stdout)
             self.assertEqual(state(d)["band"], "fm")
 
-    def test_am_tuning_stops_at_the_us_band_edges_and_the_step_can_change(self):
+    def test_am_tuning_stops_just_past_the_us_band_edges_and_the_step_can_change(self):
         with tempfile.TemporaryDirectory() as d:
             r = run_app("%s up up up f 1 RETURN" % self.AM_BTN, d, seconds=9)          # 1 kHz is below the band
             self.assertEqual(r.returncode, 0)
             st = state(d)
-            self.assertEqual((st["freq"], st["step"]), (540_000, 100000))              # edge; Up x3 took the step 10 -> 100 kHz
-            r = run_app("f 9 9 9 9 RETURN", d, seconds=7)                              # 9999 kHz is above it
-            self.assertEqual(state(d)["freq"], 1_700_000)
-            r = run_app("right right", d, seconds=7)                                   # stepping up cannot leave the band
-            self.assertEqual(state(d)["freq"], 1_700_000)
+            self.assertEqual((st["freq"], st["step"]), (500_000, 100000))              # 540 less the margin (and the
+            r = run_app("f 9 9 9 9 RETURN", d, seconds=7)                              # dongle's 500 kHz floor)
+            self.assertEqual(state(d)["freq"], 1_816_000)                              # 1700 + 116 kHz margin
+            r = run_app("right right", d, seconds=7)                                   # stepping up cannot go further
+            self.assertEqual(state(d)["freq"], 1_816_000)
 
     def test_typed_frequency_is_kilohertz_on_am_and_megahertz_on_fm(self):
         with tempfile.TemporaryDirectory() as d:
