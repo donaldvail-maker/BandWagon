@@ -21,6 +21,7 @@ import numpy as np
 import pygame
 
 import dongle
+import activity
 import receiver  # noqa: F401  (also gives the sample rate)
 import scanner
 import sdr_tier
@@ -253,6 +254,9 @@ SW, SH = 1280, 720
 PX, PW = 50, 1180                 # plot left edge and width
 SY0, SY1 = 92, 322                # spectrum plot top and bottom
 WY0, WY1 = 352, 650               # waterfall top and bottom
+FAV_MAX = 16                      # favourites (two rows of eight in their panel)
+FAV_NAME_MAX = 16
+LOG_SHOWN = 12                    # activity log entries in its panel
 HAM_PANEL = pygame.Rect(PX + 30, SY0 + 10, PW - 60, 250)          # the ham band menu
 
 
@@ -272,7 +276,8 @@ def load_state(path):
     st = {"band": "fm", "freq": 100_000_000, "gain": 20.7, "step": 100000, "floor": -80.0, "top": -20.0,
           "volume": 0.7, "muted": False, "squelch": None,
           "bands": {k: {"freq": b["freq"], "step": b["step"]} for k, b in BANDS.items()},
-          "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31"}
+          "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31",
+          "favs": []}
     try:
         with open(path) as f:
             st.update({k: v for k, v in json.load(f).items() if k in st})
@@ -312,6 +317,17 @@ def load_state(path):
             st[g] = st["band"]
         elif not (isinstance(st[g], str) and group_of(st[g]) == g):
             st[g] = first
+    favs = []                                           # favourites: kept only if they still make sense
+    for f in st["favs"] if isinstance(st["favs"], list) else []:
+        if not isinstance(f, dict) or f.get("band") not in BANDS or not isinstance(f.get("freq"), (int, float)):
+            continue
+        lo, hi = limits(f["band"])
+        if not lo <= f["freq"] <= hi:
+            continue
+        bm = BANDS[f["band"]].get("modes")
+        favs.append({"name": str(f.get("name") or "")[:FAV_NAME_MAX], "band": f["band"], "freq": int(f["freq"]),
+                     "mode": (f.get("mode") if f.get("mode") in bm else BANDS[f["band"]]["mode"]) if bm else None})
+    st["favs"] = favs[:FAV_MAX]
     return st
 
 
@@ -475,11 +491,12 @@ def main():
         rx.set_freq(st["freq"])
         dirty_at = time.time()
 
-    def switch_band(name):
+    def switch_band(name, by_scan=False):
         nonlocal dirty_at, entering
         if name == st["band"] or name not in BANDS:
             return
-        stop_scan()
+        if not by_scan:
+            stop_scan()
         st["bands"][st["band"]] = {"freq": st["freq"], "step": st["step"]}       # remember where this band was
         st["band"] = name
         if group_of(name) in GROUPS:
@@ -491,13 +508,14 @@ def main():
         log("band", name, "freq", st["freq"], "mode", rx_mode(st))
         dirty_at = time.time()
 
-    def set_band_mode(mode):
+    def set_band_mode(mode, by_scan=False):
         """USB / LSB / AM / FM on the ham bands, AM / FM on CB."""
         nonlocal dirty_at
         b = st["band"]
         if mode not in BANDS[b].get("modes", ()) or mode == st["modes"][b]:
             return
-        stop_scan()
+        if not by_scan:
+            stop_scan()
         st["modes"][b] = mode
         rx.set_mode(mode, st["freq"])
         log("mode", mode, "band", b)
@@ -530,17 +548,127 @@ def main():
         dirty_at = time.time()
 
     scan = None                                     # the Scanner while scanning
+    favscan = None                                  # the ListScan while scanning the favourites
     auto = None                                    # {"until": time, "rows": [...], "center", "rate"} while auto tuning
     note = ["", 0.0]                                # a short message over the spectrum: [text, show until]
-    menu = None                                     # the band menu that is open: None, "ham" or "sw"
+    menu = None                                     # the panel that is open: None, "ham", "sw", "favs" or "log"
+    naming = None                                   # the name being typed for a new favourite
+    fav_remove = False                              # favourites panel: a click removes instead of tuning
+    activity_path = os.path.join(data_dir, "activity.csv")
+    hits = activity.read(activity_path)             # the activity log, newest first
+    hit = None                                      # the signal the scan is stopped on now
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
 
+    def hit_start(level):
+        nonlocal hit
+        hit_end()
+        hit = {"t": time.time(), "band": st["band"], "freq": st["freq"], "level": round(float(level), 1)}
+
+    def hit_end():
+        """The scan has left the signal it stopped on: into the activity log, with how long it lasted."""
+        nonlocal hit
+        if hit is not None:
+            rec = dict(hit, secs=round(time.time() - hit["t"], 1))
+            hits.insert(0, rec)
+            del hits[activity.KEEP:]
+            activity.append(activity_path, rec)
+            log("activity", rec["band"], rec["freq"], "%+.1f dB" % rec["level"], "%.1f s" % rec["secs"])
+            hit = None
+
+    def go_to(band, freq, mode=None, by_scan=False):
+        """Tune to a favourite or a logged signal: its band, its mode (where the band has a choice), its frequency."""
+        switch_band(band, by_scan)
+        if mode:
+            set_band_mode(mode, by_scan)
+        retune(freq, by_scan)
+
+    def fav_here():
+        mode = st["modes"].get(st["band"])
+        return {"name": "", "band": st["band"], "freq": st["freq"], "mode": mode}
+
+    def fav_label(f):
+        return f["name"] or readout_text(f["freq"], f["band"]).replace(" MHz", "").replace(" kHz", "")
+
+    def start_favscan():
+        nonlocal favscan
+        stop_scan()
+        if not st["favs"]:
+            say("No favourites yet: open FAVS and press Save here", 6.0)
+            return
+        favscan = scanner.ListScan(len(st["favs"]))
+        f = st["favs"][0]
+        go_to(f["band"], f["freq"], f["mode"], by_scan=True)
+        favscan.tuned(time.time())
+        say("Scanning %d favourites..." % len(st["favs"]), 3600.0)
+        log("favourite scan start", len(st["favs"]))
+
+    def favscan_row(c, row):
+        """Give the favourite scan one spectrum row (the level at the favourite now tuned) and do what it says."""
+        mode = rx_mode(st)
+        view = rx_view(st["band"])
+        here = abs(st["freq"] - c) <= receiver.WIDE_EDGE * rx.row_rate if view else \
+            c == receiver.center_for(mode, st["freq"])
+        if not here:                                                 # a row from before the last retune
+            return
+        off, half = SCAN_SHAPE.get(mode, (0, 5000))
+        lv = scanner.RowLevels(row, c, rx.row_rate).peak(st["freq"] + off, half)
+        act = favscan.feed(lv, time.time(), SCAN_STOP_DB.get(mode, scanner.STOP_DB))
+        if act == "hold":
+            hit_start(lv)
+            f = st["favs"][favscan.i]
+            say("Favourite scan stopped on %s (%+.0f dB) - Scan to stop" % (fav_label(f), lv), 3600.0)
+            log("favourite hold", fav_label(f), st["freq"], "%+.1f dB" % lv)
+        elif act == "next":
+            hit_end()
+            f = st["favs"][favscan.i]
+            go_to(f["band"], f["freq"], f["mode"], by_scan=True)
+            favscan.tuned(time.time())
+            say("Scanning %d favourites..." % len(st["favs"]), 3600.0)
+
+    def fav_click(name):
+        """A button in the favourites panel."""
+        nonlocal naming, fav_remove, dirty_at
+        if name == "favsave":
+            if len(st["favs"]) >= FAV_MAX:
+                say("Favourites are full (%d): remove one first" % FAV_MAX, 6.0)
+            else:
+                naming = ""
+        elif name == "favscan":
+            close_menu()
+            start_favscan()
+        elif name == "favdel":
+            fav_remove = not fav_remove
+        elif name.startswith("fav-"):
+            i = int(name[4:])
+            if i >= len(st["favs"]):
+                return
+            if fav_remove:
+                stop_scan()
+                log("favourite removed", fav_label(st["favs"][i]))
+                del st["favs"][i]
+                dirty_at = time.time()
+            else:
+                f = st["favs"][i]
+                close_menu()
+                go_to(f["band"], f["freq"], f["mode"])
+                log("favourite", fav_label(f), f["band"], f["freq"])
+
+    def save_fav(name):
+        nonlocal dirty_at
+        stop_scan()
+        f = fav_here()
+        f["name"] = name.strip()[:FAV_NAME_MAX]
+        st["favs"].append(f)
+        dirty_at = time.time()
+        say("Saved: %s" % fav_label(f), 4.0)
+        log("favourite saved", fav_label(f), f["band"], f["freq"], f["mode"])
+
     def toggle_scan():
         """S / the Scan button: start scanning the band from the frequency after this one, or stop."""
         nonlocal scan
-        if scan is not None:
+        if scan is not None or favscan is not None:
             stop_scan()
             say("Scan stopped", 3.0)
             return
@@ -564,9 +692,10 @@ def main():
         log("scan start band", band, "freqs", len(freqs), "from", scan.freq)
 
     def stop_scan():
-        nonlocal scan
-        if scan is not None:
-            scan = None
+        nonlocal scan, favscan
+        hit_end()
+        if scan is not None or favscan is not None:
+            scan = favscan = None
             note[1] = 0.0
             log("scan stop at", st["freq"])
 
@@ -577,10 +706,12 @@ def main():
             return
         retune(act[1], by_scan=True)
         if act[0] == "hold":
+            hit_start(act[2])
             say("Scan stopped on %s (%+.0f dB) - goes on when it ends; Scan to stop" %
                 (readout_text(act[1], st["band"]), act[2]), 3600.0)
             log("scan hold", act[1], "%+.1f dB" % act[2])
         elif act[0] == "resume":
+            hit_end()
             say("Scanning...", 3600.0)
             log("scan resume", act[1])
 
@@ -624,30 +755,49 @@ def main():
 
     buttons = {}                                    # name -> Rect, rebuilt every frame by draw_button
 
-    def draw_button(name, rect, label, on=False):
+    def draw_button(name, rect, label, on=False, font=None, warn=False):
         r = pygame.Rect(rect)
         buttons[name] = r
-        pygame.draw.rect(scr, (70, 100, 140) if on else (34, 44, 62), r, border_radius=4)
+        pygame.draw.rect(scr, (120, 50, 50) if warn else (70, 100, 140) if on else (34, 44, 62), r, border_radius=4)
         pygame.draw.rect(scr, (96, 116, 148), r, 1, border_radius=4)
-        t = f_mid.render(label, True, FG)
-        scr.blit(t, (r.centerx - t.get_width() // 2, r.centery - t.get_height() // 2))
+        t = (font or f_mid).render(label, True, FG)
+        scr.blit(t, (r.centerx - t.get_width() // 2, r.centery - t.get_height() // 2),
+                 pygame.Rect(0, 0, r.width - 6, t.get_height()))
+
+    PANEL_BUTTONS_OPEN = {"band-ham": "ham", "band-sw": "sw", "band-favs": "favs", "log": "log"}   # button -> panel
+    PANEL_BUTTONS = tuple(PANEL_BUTTONS_OPEN)
 
     def click_button(pos):
-        if menu:                                    # while a menu is open only its own buttons, HAM and SW work
-            for name, r in buttons.items():
-                if r.collidepoint(pos) and (name.startswith("grpband-") or name in ("menuclose", "band-ham", "band-sw")):
-                    other = name[5:] if name in ("band-ham", "band-sw") and name[5:] != menu else None
+        nonlocal naming
+        if menu:                                    # while a panel is open only its own buttons and the panel
+            for name, r in buttons.items():         # buttons work: any other click cannot retune by accident
+                if not r.collidepoint(pos):
+                    continue
+                if menu == "favs" and (name.startswith("fav-") or name in ("favsave", "favscan", "favdel")):
+                    if naming is None:
+                        fav_click(name)
+                    return True
+                if menu == "log" and name.startswith("logitem-"):
+                    h = hits[int(name[8:])]
+                    close_menu()
+                    go_to(h["band"], h["freq"])
+                    log("from the log", h["band"], h["freq"])
+                    return True
+                if name.startswith("grpband-") or name == "menuclose" or name in PANEL_BUTTONS:
+                    other = PANEL_BUTTONS_OPEN[name] if name in PANEL_BUTTONS else None
                     if name.startswith("grpband-"):
                         switch_band(name[8:])
+                    naming = None
+                    was = menu
                     close_menu()
-                    if other:
-                        open_menu(other)            # HAM while the SW menu is open (or the other way): that menu
+                    if other and other != was:
+                        open_menu(other)            # another panel's button while one is open: that panel
                     return True
-            return True                             # any other click is ignored, so it cannot retune by accident
+            return True
         for name, r in buttons.items():
             if r.collidepoint(pos):
-                if name in ("band-ham", "band-sw"):
-                    open_menu(name[5:])
+                if name in PANEL_BUTTONS:
+                    open_menu(PANEL_BUTTONS_OPEN[name])
                 elif name == "auto":
                     start_auto()
                 elif name.startswith("mode-"):
@@ -707,7 +857,19 @@ def main():
                 code = 0
             elif ev.type == pygame.KEYDOWN:
                 k = ev.key
-                if entering is not None:
+                if naming is not None:                      # typing a favourite's name
+                    if k == pygame.K_ESCAPE:
+                        naming = None
+                    elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                        save_fav(naming)
+                        naming = None
+                    elif k == pygame.K_BACKSPACE:
+                        naming = naming[:-1]
+                    elif k == pygame.K_SPACE and len(naming) < FAV_NAME_MAX:
+                        naming += " "
+                    elif ev.unicode and ev.unicode.isprintable() and len(naming) < FAV_NAME_MAX:
+                        naming += ev.unicode
+                elif entering is not None:
                     if k == pygame.K_ESCAPE:
                         entering = None
                     elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
@@ -787,7 +949,9 @@ def main():
             wf.blit(row_surf, (0, 0))
             if scan is not None:
                 scan_row(c, row)
-            if auto is not None:                                   # rows from one view only (a retune starts over)
+            elif favscan is not None:
+                favscan_row(c, row)
+            if auto is not None:                                  # rows from one view only (a retune starts over)
                 if auto["center"] != c or auto["rate"] != rx.row_rate:
                     auto["center"], auto["rate"], auto["rows"] = c, rx.row_rate, []
                 auto["rows"].append(row)
@@ -822,6 +986,7 @@ def main():
         draw_button("band-ham", (1146, 33, 74, 26), "HAM", on=ham or menu == "ham")
         draw_button("band-gmrs", (1062, 62, 74, 26), "GMRS", on=band == "gmrs")
         draw_button("band-murs", (1146, 62, 74, 26), "MURS", on=band == "murs")
+        draw_button("band-favs", (978, 62, 74, 26), "FAVS", on=menu == "favs" or favscan is not None)
 
         pygame.draw.rect(scr, (8, 10, 16), (PX, SY0, PW, SY1 - SY0))
         for db in range(-100, 1, 10):
@@ -887,8 +1052,9 @@ def main():
             scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY1 - 28))
         draw_button("auto", (PX + PW - 136, SY1 - 34, 130, 28), "Tuning..." if auto is not None else "Auto tune",
                     on=auto is not None)
-        draw_button("scan", (PX + PW - 252, SY1 - 34, 110, 28), "Stop scan" if scan is not None else "Scan",
-                    on=scan is not None)
+        scanning = scan is not None or favscan is not None
+        draw_button("scan", (PX + PW - 252, SY1 - 34, 110, 28), "Stop scan" if scanning else "Scan", on=scanning)
+        draw_button("log", (PX + PW - 318, SY1 - 34, 60, 28), "Log", on=menu == "log")
         if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
@@ -940,12 +1106,50 @@ def main():
         pygame.draw.rect(scr, (30, 38, 52), (850, 68, 116, 14))
         lvl = min(max((s["level_db"] + 60.0) / 60.0, 0.0), 1.0) if not st["muted"] else 0.0
         pygame.draw.rect(scr, (110, 220, 140) if s["gate"] else (120, 100, 70), (850, 68, int(116 * lvl), 14))
-        if menu:                                                     # the ham / shortwave band menu, over the plot
-            title, entries, _first = GROUPS[menu]
+        if menu:                                                     # a panel over the plot
             pygame.draw.rect(scr, (22, 28, 40), HAM_PANEL, border_radius=8)
             pygame.draw.rect(scr, (96, 116, 148), HAM_PANEL, 1, border_radius=8)
-            scr.blit(f_mid.render(title, True, FG), (HAM_PANEL.x + 24, HAM_PANEL.y + 16))
             draw_button("menuclose", (HAM_PANEL.right - 112, HAM_PANEL.y + 10, 100, 32), "Close")
+            title = {"favs": "Favourites  %d/%d" % (len(st["favs"]), FAV_MAX),
+                     "log": "Activity log: what the scan stopped on, newest first"}.get(menu) or GROUPS[menu][0]
+            scr.blit(f_mid.render(title, True, FG), (HAM_PANEL.x + 24, HAM_PANEL.y + 16))
+        if menu == "favs":
+            r0 = HAM_PANEL.right - 112
+            draw_button("favdel", (r0 - 120, HAM_PANEL.y + 10, 110, 32), "Removing" if fav_remove else "Remove",
+                        warn=fav_remove)
+            draw_button("favscan", (r0 - 260, HAM_PANEL.y + 10, 130, 32), "Scan favs")
+            draw_button("favsave", (r0 - 400, HAM_PANEL.y + 10, 130, 32), "Save here", on=naming is not None)
+            for i, f in enumerate(st["favs"]):
+                bx = HAM_PANEL.x + 29 + (i % 8) * 134
+                by = HAM_PANEL.y + 60 + (i // 8) * 92
+                draw_button("fav-%d" % i, (bx, by, 124, 50), fav_label(f), font=f_sm, warn=fav_remove,
+                            on=f["band"] == band and f["freq"] == st["freq"])
+                sub = "%s %s" % (BANDS[f["band"]]["label"], ("%.4f" % (f["freq"] / 1e6)).rstrip("0").rstrip("."))
+                t = f_sm.render(sub, True, DIM)
+                scr.blit(t, (bx + 62 - t.get_width() // 2, by + 56), pygame.Rect(0, 0, 130, t.get_height()))
+            if not st["favs"] and naming is None:
+                scr.blit(f_mid.render("None yet: tune to something, then Save here", True, DIM),
+                         (HAM_PANEL.x + 24, HAM_PANEL.y + 80))
+            if naming is not None:
+                pygame.draw.rect(scr, (30, 40, 60), (HAM_PANEL.x + 10, HAM_PANEL.bottom - 64, HAM_PANEL.width - 20, 54),
+                                 border_radius=6)
+                scr.blit(f_mid.render("Name for %s (Enter saves, Esc cancels): %s_" %
+                                      (readout_text(st["freq"], band), naming), True, (250, 230, 120)),
+                         (HAM_PANEL.x + 24, HAM_PANEL.bottom - 48))
+        elif menu == "log":
+            if not hits:
+                scr.blit(f_mid.render("Nothing yet: whatever the scanner stops on is listed here", True, DIM),
+                         (HAM_PANEL.x + 24, HAM_PANEL.y + 80))
+            for i, h in enumerate(hits[:LOG_SHOWN]):
+                bx = HAM_PANEL.x + 20 + (i // 6) * 550
+                by = HAM_PANEL.y + 56 + (i % 6) * 31
+                lab = "%s   %s %s   %+.0f dB   %s" % (
+                    activity.when(h["t"]), BANDS.get(h["band"], {}).get("label", h["band"]),
+                    readout_text(h["freq"], h["band"]) if h["band"] in BANDS else h["freq"], h["level"],
+                    "%.0f s" % h["secs"] if h["secs"] < 120 else "%.0f min" % (h["secs"] / 60))
+                draw_button("logitem-%d" % i, (bx, by, 540, 28), lab, font=f_sm)
+        elif menu in GROUPS:
+            _title, entries, _first = GROUPS[menu]
             for i, (k, lab, lo, hi, _f, _m, _s) in enumerate(entries):
                 bx = HAM_PANEL.x + 29 + (i % 8) * 134
                 by = HAM_PANEL.y + 60 + (i // 8) * 92

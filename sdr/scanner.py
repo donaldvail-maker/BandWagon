@@ -58,6 +58,49 @@ def level_db(row_db, center, rate, freq, half):
     return RowLevels(row_db, center, rate).peak(freq, half)
 
 
+DWELL_S = 0.35       # list scan: rows this soon after tuning are ignored (band, mode and dongle may all change)
+
+
+class ListScan:
+    """Scans a list of saved frequencies (favourites), which may be on different bands and modes: the app tunes to
+    entry i, calls tuned(), and feeds the level at that frequency from every row after. It stops on a signal the same
+    way the band scanner does, and goes on 2 s after it ends."""
+
+    def __init__(self, n, start=0):
+        self.n, self.i = n, start % n
+        self.tuned_at = None
+        self.held = False
+        self.quiet_since = None
+        self.confirm = 0
+
+    def tuned(self, now):
+        self.tuned_at, self.confirm = now, 0
+
+    def feed(self, level, now, stop_db=STOP_DB):
+        """level: dB over the noise at the entry's frequency (None if unknown). Returns None, "hold" when it stops on
+        a signal, or "next" when the app should tune to entry i (already advanced)."""
+        if self.tuned_at is None or now - self.tuned_at < DWELL_S:
+            return None
+        if self.held:
+            if level is not None and level >= HOLD_DB:
+                self.quiet_since = None
+                return None
+            if self.quiet_since is None:
+                self.quiet_since = now
+            if now - self.quiet_since < HANG_S:
+                return None
+            self.held, self.quiet_since = False, None
+        elif level is not None and level >= stop_db:
+            self.confirm += 1
+            if self.confirm >= CONFIRM_ROWS:
+                self.held, self.confirm = True, 0
+                return "hold"
+            return None
+        self.i = (self.i + 1) % self.n
+        self.tuned_at = None
+        return "next"
+
+
 class Scanner:
     """freqs: what to scan, in order. start: the frequency now tuned (the scan begins with the next one, and does not
     stop on that one again). where(f, c): where the dongle sits for f, given it is at c now (a row from elsewhere is not
