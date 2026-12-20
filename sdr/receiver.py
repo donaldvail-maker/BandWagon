@@ -11,6 +11,7 @@ import numpy as np
 
 import audio as audio_mod
 import demod
+import rds as rds_mod
 import rtlsdr
 import spectrum
 
@@ -125,6 +126,9 @@ class Receiver:
                         "lsb": demod.SSB(upper=False, in_rate=AM_RATE, offset_hz=AM_OFFSET)}
                        if self.audio is not None else {})
         self.wfm = self.demods.get("fm")
+        self.rds = rds_mod.RdsDecoder() if self.wfm is not None else None     # station name and text on FM
+        if self.wfm is not None:
+            self.wfm.rds = self.rds
 
     @staticmethod
     def block_for(rate):

@@ -563,6 +563,7 @@ def main():
     rec = recorder.Recorder(rec_dir)
     rx.recorder = rec
     rec_manual = False                              # the recording now running was started with the Rec button
+    rds_seen = [("", "")]                           # the RDS name and text last logged
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
@@ -1099,8 +1100,21 @@ def main():
         scr.blit(wf, (PX, WY0))
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
+        if rx.rds is not None and (rx.rds.ps, rx.rds.rt) != rds_seen[0]:
+            rds_seen[0] = (rx.rds.ps, rx.rds.rt)
+            if any(rds_seen[0]):
+                log("rds", st["freq"], "pi %04X" % (rx.rds.pi or 0), repr(rx.rds.ps), repr(rx.rds.rt))
         if rx.direct and rx.status == "receiving":                # not a V4: HF comes in by direct sampling
             scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY1 - 28))
+        elif band == "fm" and rx.rds is not None and (rx.rds.ps or rx.rds.rt):     # RDS: the station's name and text
+            name = rx.rds.ps or ""
+            t = f_mid.render(name, True, (250, 230, 120))
+            scr.blit(t, (PX + 12, SY1 - 28))
+            extra = "   ".join(x for x in (rx.rds.pty_name, rx.rds.rt) if x)
+            if extra:
+                e = f_sm.render(extra, True, FG)
+                x0 = PX + 12 + (t.get_width() + 16 if name else 0)
+                scr.blit(e, (x0, SY1 - 24), pygame.Rect(0, 0, PX + PW - 420 - x0, e.get_height()))
         draw_button("auto", (PX + PW - 136, SY1 - 34, 130, 28), "Tuning..." if auto is not None else "Auto tune",
                     on=auto is not None)
         scanning = scan is not None or favscan is not None

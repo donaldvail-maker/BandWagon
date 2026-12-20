@@ -117,12 +117,15 @@ class WFM:
         k = (1.0 - a) * a ** np.arange(32)
         self.deemph = (k / k.sum()).astype(np.float32)
         self.scale = MID_RATE / (2.0 * np.pi * DEVIATION)        # radians per sample -> 1.0 at +-75 kHz
+        self.rds = None                                          # an rds.RdsDecoder, fed the composite signal
         self.reset()
 
     def tune(self, center_hz, station_hz):
         """Broadcast FM is received at the center of the view: nothing to shift."""
 
     def reset(self):
+        if self.rds is not None:
+            self.rds.reset()
         self.stage1.reset()
         self.stage2.reset()
         self.prev = np.complex64(0)
@@ -140,6 +143,8 @@ class WFM:
         ext = np.concatenate([[self.prev], x1])
         self.prev = x1[-1]
         d = (np.angle(ext[1:] * np.conj(ext[:-1])) * self.scale).astype(np.float32)
+        if self.rds is not None:
+            self.rds.feed(d)
         a = self.stage2.process(d)
         if len(a) == 0:
             return a
