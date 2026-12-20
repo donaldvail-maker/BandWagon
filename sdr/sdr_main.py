@@ -29,7 +29,7 @@ import scanner
 import sdr_tier
 import spectrum
 
-VERSION = "0.6.0"
+VERSION = "0.5.1"
 SQUELCH = [None, -60, -55, -50, -45, -40, -35, -30, -25, -20]     # channel power in dBFS; None = open
 FMIN, FMAX = 500_000, 1_750_000_000
 STEPS = [1, 10, 100, 500, 1000, 5000, 10000, 12500, 25000, 100000, 200000, 1000000]
@@ -202,6 +202,25 @@ def scan_list(band, step, mode):
     return list(range(first, hi + 1, step))
 
 OVERLOAD_PCT = 0.05             # the overload warning: more than this share of samples clipped (a few are harmless)
+# Auto gain: walk the manual gain steps until the converter is used well without clipping. Measured on a V4: FM
+# broadcast fills it to about 32 (of 127) at 20.7 dB and clips from 28 dB; quiet bands stay under 5 even at full gain,
+# so there auto gain goes all the way up.
+AGC_CLIP = 0.02                 # % of samples clipped: above this, gain down
+AGC_HIGH = 45.0                 # converter level above this: gain down
+AGC_LOW = 18.0                  # below this (and nothing clipped): gain up
+AGC_DOWN_EVERY = 0.4            # seconds between steps down (overload is fixed fast)
+AGC_UP_EVERY = 0.8              # and up (slower, so it settles instead of hunting)
+
+
+def agc_step(clip_pct, level):
+    """How many gain steps auto gain moves now: negative down, positive up, 0 stay."""
+    if clip_pct > 1.0:
+        return -3
+    if clip_pct > AGC_CLIP or level > AGC_HIGH:
+        return -1
+    if level < AGC_LOW and clip_pct <= AGC_CLIP / 4:
+        return 3 if level < AGC_LOW / 3 else 1
+    return 0
 AUTO_SECONDS = 1.2             # auto tune: how long it averages the spectrum
 AUTO_MIN_DB = 8.0               # and how far above the noise a signal must stand to be tuned to
 AUTO_DC_GUARD = 5000            # it never picks the dongle's own DC spike (this close to the dongle's center)
@@ -295,7 +314,7 @@ def load_state(path):
           "volume": 0.7, "muted": False, "squelch": None,
           "bands": {k: {"freq": b["freq"], "step": b["step"]} for k, b in BANDS.items()},
           "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31",
-          "favs": [], "autorec": True, "nr": False, "notch": False, "prio": None}
+          "favs": [], "autorec": True, "nr": False, "notch": False, "prio": None, "agc": False}
     try:
         with open(path) as f:
             st.update({k: v for k, v in json.load(f).items() if k in st})
@@ -326,6 +345,13 @@ def load_state(path):
     except (TypeError, ValueError):
         st["volume"] = 0.7
     st["muted"] = bool(st["muted"])
+    st["agc"] = bool(st["agc"])
+    if st["gain"] is None:                              # the dongle's own automatic gain, from before: now auto gain
+        st["agc"], st["gain"] = True, 20.7
+    try:
+        st["gain"] = min(GAINS, key=lambda g: abs(g - float(st["gain"])))
+    except (TypeError, ValueError):
+        st["gain"] = 20.7
     if st["squelch"] not in SQUELCH:
         st["squelch"] = None
     saved = st["modes"] if isinstance(st["modes"], dict) else {}
@@ -564,6 +590,7 @@ def main():
     center = st["freq"]
     entering = None                                 # text while typing a frequency
     dirty_at = 0.0
+    agc_at = 0.0                                    # when auto gain last moved
     last_scan = last_log = time.time()
     t0 = time.time()
     autoquit = float(os.environ.get("SDR_AUTOQUIT", "0") or 0)
@@ -1042,6 +1069,8 @@ def main():
                 elif name in ("gain-", "gain+"):
                     gain_step(1 if name == "gain+" else -1)
                     log("gain", st["gain"])
+                elif name == "gainauto":
+                    toggle_agc()
                 return True
         return False
 
@@ -1049,12 +1078,43 @@ def main():
         st["step"] = STEPS[min(max(STEPS.index(st["step"]) + d, 0), len(STEPS) - 1)]
         log("step", st["step"])
 
-    def gain_step(d):
+    def gain_step(d, manual=True):
+        """One gain step down or up. By hand (- / + buttons, PgUp/PgDn) it also turns auto gain off."""
+        nonlocal dirty_at
+        if manual and st["agc"]:
+            st["agc"] = False
+            log("auto gain off")
+            dirty_at = time.time()
         if st["gain"] is None:
             i = GAINS.index(20.7)
         else:
             i = min(range(len(GAINS)), key=lambda k: abs(GAINS[k] - st["gain"]))
         set_gain(GAINS[min(max(i + d, 0), len(GAINS) - 1)])
+
+    def toggle_agc():
+        nonlocal dirty_at, agc_at
+        st["agc"] = not st["agc"]
+        agc_at = time.time()
+        log("auto gain", "on" if st["agc"] else "off", "at", st["gain"])
+        dirty_at = time.time()
+
+    def agc_tick(now):
+        """Auto gain: every so often, a step down if the converter clips or is too full, up if it is nearly empty.
+        Not up while scanning (a gain change looks like a signal coming or going), only down."""
+        nonlocal agc_at
+        if not st["agc"] or rx.status != "receiving" or rx.player is not None:
+            return
+        d = agc_step(rx.stats["clip_pct"], rx.stats["adc_level"])
+        if d > 0 and (scan is not None or favscan is not None):
+            return
+        if d == 0 or now - agc_at < (AGC_DOWN_EVERY if d < 0 else AGC_UP_EVERY):
+            return
+        before = st["gain"]
+        gain_step(d, manual=False)
+        agc_at = now
+        if st["gain"] != before:
+            log("auto gain", before, "->", st["gain"], "clipped %.3f%% level %.1f" % (rx.stats["clip_pct"],
+                                                                                   rx.stats["adc_level"]))
 
     # test hook: SDR_INJECT="f 9 8 . 5 RETURN click:640:300" (space separated) plays those key presses / clicks,
     # one every 0.4 s from 3 s on. Unset in normal use.
@@ -1120,7 +1180,7 @@ def main():
                 elif k == pygame.K_PAGEDOWN:
                     gain_step(-1)
                 elif k == pygame.K_a:
-                    set_gain(None)
+                    toggle_agc()
                 elif k in (pygame.K_MINUS, pygame.K_KP_MINUS, pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
                     vol_step(1 if k in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS) else -1)
                 elif k == pygame.K_m:
@@ -1197,9 +1257,10 @@ def main():
         scr.blit(ro, (50, 18 + (43 - ro.get_height()) // 2))
         stat_col = GOOD if rx.status == "receiving" else WARN
         scr.blit(f_mid.render(rx.status.upper(), True, stat_col), (420, 30))
-        gtxt = "AUTO" if st["gain"] is None else "%.1f dB" % st["gain"]
         draw_button("gain-", (546, 26, 30, 30), "-")
-        scr.blit(f_mid.render("Gain %s" % gtxt, True, FG), (582, 30))
+        gt = f_sm.render("Gain %.1f dB" % st["gain"], True, GOOD if st["agc"] else FG)
+        scr.blit(gt, (582 + (90 - gt.get_width()) // 2, 41 - gt.get_height() // 2))
+        draw_button("gainauto", (674, 26, 44, 30), "Auto", on=st["agc"], font=f_sm)   # auto gain on / off
         draw_button("gain+", (722, 26, 30, 30), "+")
         draw_button("step-", (762, 26, 30, 30), "-")
         scr.blit(f_mid.render("Step " + step_text(st["step"]), True, FG), (798, 30))
@@ -1392,7 +1453,8 @@ def main():
         scr.blit(f_sm.render(lead + "   S scan   R record   T auto tune   B band   PgUp/PgDn gain   A auto gain   -/= volume   M mute   "
                              "[ ] squelch   click to tune   Esc back", True, DIM), (PX, SH - 28))
         if s["clip_pct"] > OVERLOAD_PCT and rx.status == "receiving":
-            scr.blit(f_mid.render("INPUT OVERLOAD (%.2f %% clipped) - press Gain -" % s["clip_pct"], True,
+            scr.blit(f_mid.render(("INPUT OVERLOAD (%.2f %% clipped) - auto gain is lowering it" if st["agc"] else
+                                   "INPUT OVERLOAD (%.2f %% clipped) - press Gain - or Auto") % s["clip_pct"], True,
                                   (250, 90, 90)), (PX + 12, SY0 + 8))
         # audio row: volume - / + , mute, squelch - / + (all clickable), output state, level meter
         ast = rx.audio_status()
@@ -1491,6 +1553,7 @@ def main():
             shot = ""
         if autoquit and time.time() - t0 > autoquit:
             code = 0
+        agc_tick(time.time())
         clock.tick(30 if tier == "full" else 20)
 
     st_final = dict(st)

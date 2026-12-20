@@ -111,7 +111,8 @@ class Receiver:
         self.tuner = ""
         self.stats = {"blocks": 0, "dropped": 0, "rows": 0, "fft_ms": 0.0, "reopens": 0, "max_abs": 0.0,
                       "audio_ms": 0.0, "audio_dropped": 0, "level_db": -120.0, "power_db": -120.0, "gate": True,
-                      "clip_pct": 0.0}
+                      "clip_pct": 0.0, "adc_level": 0.0}   # adc_level: mean distance from the converter's middle,
+        # 0-127, smoothed: how much of the converter's range the signal uses (auto gain aims for the middle of it)
         # audio controls (any thread may change them)
         self.volume, self.muted, self.squelch_db = 0.5, False, None
         self.recorder = None                                 # a recorder.Recorder: what is heard is also saved
@@ -309,6 +310,8 @@ class Receiver:
             b = np.frombuffer(raw, dtype=np.uint8)
             clip = float(np.count_nonzero((b == 0) | (b == 255))) * 100.0 / max(len(b), 1)
             self.stats["clip_pct"] = 0.8 * self.stats["clip_pct"] + 0.2 * clip
+            lvl = float(np.mean(np.abs(b[::8].astype(np.int16) - 127)))
+            self.stats["adc_level"] = 0.8 * self.stats["adc_level"] + 0.2 * lvl
             self.stats["dropped"] += offer(self._q, (center, raw, rate))
             if self.audio is not None:
                 self.stats["audio_dropped"] += offer(self._aq, (center, raw, mode, freq, rate))

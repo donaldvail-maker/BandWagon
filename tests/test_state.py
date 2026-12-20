@@ -27,7 +27,8 @@ class StateTests(unittest.TestCase):
             st.update(freq=98_500_000, gain=None, step=25000)
             sdr_main.save_state(p, st)
             back = sdr_main.load_state(p)
-            self.assertEqual((back["freq"], back["gain"], back["step"]), (98_500_000, None, 25000))
+            # gain None (the dongle's own automatic gain, from before) comes back as auto gain, starting at 20.7 dB
+            self.assertEqual((back["freq"], back["gain"], back["agc"], back["step"]), (98_500_000, 20.7, True, 25000))
             with open(p, "w") as f:
                 json.dump({"freq": 5_000_000_000, "step": 7, "evil": 1}, f)
             back = sdr_main.load_state(p)
