@@ -11,7 +11,8 @@ OLD_RESERVED_FILE = "/etc/sdrterm/reserved-dongles"      # before the rename; st
 
 
 def reserved_serials(path=RESERVED_FILE):
-    """Serials the SDR app must leave alone. Empty when the file is missing."""
+    """Serials listed in the reserved file (written by another app's installer). The SDR app does NOT skip them: it
+    uses whatever dongle is plugged in. Empty when the file is missing."""
     if path == RESERVED_FILE and not os.path.exists(path) and os.path.exists(OLD_RESERVED_FILE):
         path = OLD_RESERVED_FILE
     try:
@@ -55,10 +56,10 @@ def _read(path):
 
 
 def scan(sysfs=SYSFS, reserved=None):
-    """All RTL-SDR dongles currently plugged in, in a stable order, minus reserved ones (reserved=None reads
-    RESERVED_FILE; pass () to list every dongle)."""
+    """All RTL-SDR dongles currently plugged in, in a stable order. The SDR app uses whatever dongle is plugged in
+    (the launcher runs one app at a time), so nothing is reserved by default; pass a set of serials to leave out."""
     if reserved is None:
-        reserved = reserved_serials()
+        reserved = ()
     found = []
     try:
         names = sorted(os.listdir(sysfs))

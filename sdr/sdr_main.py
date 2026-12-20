@@ -288,7 +288,6 @@ def main():
     watcher = dongle.Watcher()
     dongles, _ = watcher.poll()
     log("dongle:", dongles[0] if dongles else "none")
-    held, held_keys = [], []                        # dongles plugged in but reserved for another app (by serial)
 
     pal = spectrum.make_palette()
     wf = pygame.Surface((PW, WY1 - WY0))
@@ -541,11 +540,6 @@ def main():
             dongles, event = watcher.poll()
             if event:
                 log("dongle", event, dongles[0] if dongles else "")
-            held = [d for d in dongle.scan(reserved=()) if d.key() not in {x.key() for x in dongles}]
-            if [d.key() for d in held] != held_keys:
-                held_keys[:] = [d.key() for d in held]
-                if held:
-                    log("dongle plugged in but reserved for another app:", held[0])
             last_scan = time.time()
 
         for c, row in rx.take_rows():
@@ -612,8 +606,8 @@ def main():
             pts = list(zip(range(PX, PX + PW), ys.tolist()))
             pygame.draw.lines(scr, (120, 230, 150), False, pts, 1)
         if rx.status != "receiving":                                 # also over an old picture, after an unplug
-            if rx.status == "no dongle" and held:
-                txt = "RTL-SDR plugged in (serial %s) but reserved for another app" % (held[0].serial or "-")
+            if "busy" in rx.status:                                 # opened by another program right now
+                txt = "RTL-SDR is busy: another program has it open"
             else:
                 txt = "No signal data - plug in an RTL-SDR" if rx.status == "no dongle" else rx.status
             m = f_mid.render(txt, True, WARN)

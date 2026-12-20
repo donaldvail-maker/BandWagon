@@ -55,11 +55,10 @@ def count():
 
 
 def find_index(serial=None, reserved=None):
-    """Index of the first dongle (or the one with this serial), skipping reserved ones such as the ADS-B stick.
-    None when there is no match."""
+    """Index of the first dongle (or the one with this serial), skipping any serials in `reserved` (none by default:
+    the SDR app uses whatever dongle is plugged in). None when there is no match."""
     if reserved is None:
-        import dongle
-        reserved = dongle.reserved_serials()
+        reserved = ()
     for i in range(count()):
         st = device_strings(i)
         if st and (serial in (None, "") or st[2] == serial) and (serial or st[2] not in reserved):
