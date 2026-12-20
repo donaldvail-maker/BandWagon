@@ -26,6 +26,7 @@ def _load():
                      ("rtlsdr_set_tuner_gain_mode", [c_dev, ctypes.c_int]),
                      ("rtlsdr_set_tuner_gain", [c_dev, ctypes.c_int]),
                      ("rtlsdr_set_agc_mode", [c_dev, ctypes.c_int]),
+                     ("rtlsdr_set_direct_sampling", [c_dev, ctypes.c_int]),
                      ("rtlsdr_read_sync", [c_dev, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_int)])):
         getattr(lib, fn).argtypes = args
         getattr(lib, fn).restype = ctypes.c_int
@@ -70,11 +71,20 @@ class Device:
     def __init__(self, index=0):
         self._lib = lib()
         self.h = ctypes.c_void_p()
+        st = device_strings(index) or ("", "", "")
         r = self._lib.rtlsdr_open(ctypes.byref(self.h), index)
         if r != 0:
             hint = " (busy: another program has it, or no permission - is the user in plugdev?)" if r in (-1, -3, -6) else ""
             raise RtlError("could not open the dongle, error %d%s" % (r, hint))
         self.tuner = TUNERS.get(self._lib.rtlsdr_get_tuner_type(self.h), "unknown")
+        self.serial = st[2]
+        # A Blog V4 reaches HF through its own upconverter (the library handles it). Any other dongle reaches HF by
+        # direct sampling of the Q branch (the V3's HF input), which the receiver switches on below 24 MHz.
+        self.hf_direct = "blog v4" not in st[1].lower()
+
+    def set_direct_sampling(self, mode):
+        """0 off (normal tuner), 2 = Q branch (HF on a V3 and similar)."""
+        self._chk("direct sampling", self._lib.rtlsdr_set_direct_sampling(self.h, int(mode)))
 
     def _chk(self, what, r):
         if r < 0:

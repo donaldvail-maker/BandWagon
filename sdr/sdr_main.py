@@ -288,6 +288,7 @@ def main():
     watcher = dongle.Watcher()
     dongles, _ = watcher.poll()
     log("dongle:", dongles[0] if dongles else "none")
+    held, held_keys = [], []                        # dongles plugged in but reserved for another app (by serial)
 
     pal = spectrum.make_palette()
     wf = pygame.Surface((PW, WY1 - WY0))
@@ -540,6 +541,11 @@ def main():
             dongles, event = watcher.poll()
             if event:
                 log("dongle", event, dongles[0] if dongles else "")
+            held = [d for d in dongle.scan(reserved=()) if d.key() not in {x.key() for x in dongles}]
+            if [d.key() for d in held] != held_keys:
+                held_keys[:] = [d.key() for d in held]
+                if held:
+                    log("dongle plugged in but reserved for another app:", held[0])
             last_scan = time.time()
 
         for c, row in rx.take_rows():
@@ -605,9 +611,12 @@ def main():
             ys = np.clip(ys, SY0, SY1)
             pts = list(zip(range(PX, PX + PW), ys.tolist()))
             pygame.draw.lines(scr, (120, 230, 150), False, pts, 1)
-        elif rx.status != "receiving":
-            m = f_mid.render("No signal data - plug in an RTL-SDR" if rx.status == "no dongle" else rx.status,
-                             True, WARN)
+        if rx.status != "receiving":                                 # also over an old picture, after an unplug
+            if rx.status == "no dongle" and held:
+                txt = "RTL-SDR plugged in (serial %s) but reserved for another app" % (held[0].serial or "-")
+            else:
+                txt = "No signal data - plug in an RTL-SDR" if rx.status == "no dongle" else rx.status
+            m = f_mid.render(txt, True, WARN)
             scr.blit(m, (PX + PW / 2 - m.get_width() / 2, (SY0 + SY1) / 2))
         cx = PX + (st["freq"] - f0) / vr * PW                         # the station, not the dongle's center
         if mode in EDGES:                                            # the part the receiver listens to (flat part)
@@ -626,8 +635,8 @@ def main():
         scr.blit(wf, (PX, WY0))
         # drawn after the plot, which would paint over them: the V4 warning, the typed-frequency box, the scan
         # button and the scan result
-        if am and dongles and "V4" not in dongles[0].model:       # only the V4 has an HF input
-            scr.blit(f_mid.render("AM band needs an RTL-SDR Blog V4 (HF input)", True, WARN), (PX + 12, SY0 + 36))
+        if rx.direct and rx.status == "receiving":                # not a V4: HF comes in by direct sampling
+            scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY0 + 36))
         if wx:
             draw_button("scan", (PX + PW - 96, SY0 + 6, 90, 28), "Scanning" if wxscan is not None else "Scan",
                         on=wxscan is not None)

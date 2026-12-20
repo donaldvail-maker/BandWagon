@@ -24,6 +24,7 @@ WX_CENTER = 162_487_500       # MHz): the middle of the gap between WX4 and WX5,
                               # dongle never retunes when the channel changes
 # AM, ham/CB FM ("nfm" ham +-5 kHz, "cbfm" CB +-2 kHz) and SSB all listen at 240 ksps with the dongle 30 kHz above
 OFFSET_MODES = ("am", "nfm", "cbfm", "usb", "lsb")
+DIRECT_BELOW = 24_000_000     # a dongle without the V4's upconverter uses direct sampling (Q branch) below this
 MODES = ("fm", "wx") + OFFSET_MODES
 
 
@@ -84,6 +85,8 @@ class Receiver:
         self.row_rate = rate                                          # sample rate of the latest spectrum row
         self._dev_rate = None                                         # what the open dongle is set to
         self._dev_center = None                                       # where the open dongle is tuned
+        self._dev_ds = None                                           # its direct-sampling mode (dongles without HF)
+        self.direct = False                                           # True while HF comes by direct sampling
         self.demods = ({"fm": demod.WFM(in_rate=rate), "am": demod.AM(in_rate=AM_RATE, offset_hz=AM_OFFSET),
                         "wx": demod.NBFM(in_rate=WX_RATE),
                         "nfm": demod.NBFM(in_rate=AM_RATE, shift_hz=AM_OFFSET, remove_dc=False, deviation=5_000,
@@ -169,6 +172,15 @@ class Receiver:
         w["rate"] = self.rates[w["mode"]]
         w["center"] = center_for(w["mode"], w["freq"])
         w["moved"] = False
+        if getattr(dev, "hf_direct", False):             # not a V4: HF by direct sampling, set before the tuning
+            ds = 2 if w["center"] < DIRECT_BELOW else 0
+            if ds != self._dev_ds:
+                dev.set_direct_sampling(ds)
+                self._dev_ds = ds
+                self._dev_center = None                  # the new path has to be tuned again
+                w["moved"] = True
+                log("direct sampling", "on (HF input)" if ds else "off")
+        self.direct = bool(self._dev_ds)
         if w["rate"] != self._dev_rate:
             dev.set_sample_rate(w["rate"])
             self._dev_rate = w["rate"]
@@ -195,14 +207,15 @@ class Receiver:
                         self.status = "no dongle"
                         self._stop.wait(1.0)
                         continue
-                    self._dev_rate = self._dev_center = None  # a freshly opened dongle needs its rate and tuning set
+                    self._dev_rate = self._dev_center = self._dev_ds = None   # a fresh dongle: set everything again
                     w = self._apply(dev)
                     center, mode, rate, freq = w["center"], w["mode"], w["rate"], w["freq"]
                     dev.reset_buffer()
                     self.tuner = getattr(dev, "tuner", "")
                     self.status = "receiving"
                     self.stats["reopens"] += 1
-                    log("dongle open, tuner", self.tuner, "rate", rate)
+                    log("dongle open, tuner", self.tuner, "serial", getattr(dev, "serial", "-") or "-",
+                        "HF by", "direct sampling" if getattr(dev, "hf_direct", False) else "upconverter", "rate", rate)
                 except Exception as e:                       # noqa: BLE001 - keep the loop alive, report it
                     log("open failed:", e)
                     self.status = "dongle error: %s" % e
