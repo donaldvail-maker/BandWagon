@@ -446,6 +446,22 @@ TYPE_PROMPT = {"fm": "MHz", "am": "kHz", "wx": "channel 1-7 or MHz", "cb": "chan
                "sens": "1 = 315, 2 = 433.92, 3 = 915, or MHz"}   # else MHz
 
 
+def write_alert(path, al, ends):
+    """A weather alert for the launcher: its status bar shows it until it expires, also after this app has closed."""
+    end = time.strftime("%H:%M", time.localtime(ends))
+    text = "%s%s until %s  -  %d area%s  (%s)" % (
+        "TEST: " if al["test"] else "", al["event_name"].upper(), end, len(al["areas"]),
+        "" if len(al["areas"]) == 1 else "s", "NWS" if al["org"] == "WXR" else al["org_name"])
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"text": text, "expires": ends, "warning": bool(al["warning"]), "test": bool(al["test"]),
+                       "header": al["header"]}, f)
+        os.replace(tmp, path)
+    except OSError as e:
+        log("could not write the alert for the launcher:", e)
+
+
 def ago(t, now):
     """How long ago, short: 12 s, 5 min, 2 h."""
     s = max(0, now - t)
@@ -1324,10 +1340,11 @@ def main():
                         on=st["notch"])
         al = rx.same.latest if rx.same is not None else None         # a NOAA weather alert: a banner
         if al is not None:
+            ends = al["received"] + 3600 * al["hours"] + 60 * al["minutes"]
             if al["header"] != alert_shown[0]:
                 alert_shown[0] = al["header"]
                 log("ALERT", al["event"], al["event_name"], al["org"], " ".join(al["areas"]), al["header"])
-            ends = al["received"] + 3600 * al["hours"] + 60 * al["minutes"]
+                write_alert(os.path.join(data_dir, "alert.json"), al, ends)    # the launcher's menu shows it too
             if alert_shown[1] != al["header"] and time.time() < ends:
                 colour = (150, 40, 40) if al["warning"] else (60, 70, 90) if al["test"] else (150, 110, 30)
                 wide = len(BANDS[band].get("modes", ())) <= 1                # no mode buttons on the right

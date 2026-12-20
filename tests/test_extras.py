@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -84,6 +85,12 @@ class AlertTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
             self.assertIn("ALERT TOR Tornado Warning WXR 039173 039051", r.stdout)
             self.assertTrue(os.path.exists(shot))
+            with open(os.path.join(d, "alert.json")) as f:              # left for the launcher's status bar
+                a = json.load(f)
+            self.assertTrue(a["warning"])
+            self.assertTrue(a["text"].startswith("TORNADO WARNING until "), a["text"])
+            self.assertIn("2 areas  (NWS)", a["text"])
+            self.assertGreater(a["expires"], time.time())
             r = run_app(ALERT, d, seconds=6, extra={"SDR_FAKE_ALERT": TOR})
             self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
 
