@@ -10,10 +10,13 @@ import time
 import numpy as np
 
 import audio as audio_mod
+import cleaner as cleaner_mod
 import demod
+import same as same_mod
 import rds as rds_mod
 import rtlsdr
 import spectrum
+import tones as tones_mod
 
 RATE = demod.IN_RATE          # 1.92 Msps: full tier
 RATE_LIGHT = 960_000          # light tier (Pi Zero 2 W): half the data, same 48 kHz audio
@@ -32,7 +35,9 @@ MODES = ("fm", "wx") + OFFSET_MODES
 # The dongle stays where it is while the station is inside the view and clear of the dongle's DC spike.
 WIDE_GUARD = 10_000           # keep the station at least this far from the dongle's center (its DC spike)
 WIDE_EDGE = 0.40              # and inside this fraction of the rate either side of it (the edges roll off)
-REC_LEVEL = 0.5               # recordings are saved at this volume (half scale), whatever the volume control says
+TONE_MODES = ("nfm", "cbfm")  # narrowband FM: two-way radios, which send CTCSS tones or DCS codes
+CLEAN_MODES = ("am", "usb", "lsb")    # noise reduction and the notch work on these
+REC_LEVEL = 0.5              # recordings are saved at this volume (half scale), whatever the volume control says
 KEEP = object()              # set_mode(view=KEEP): leave the view as it is
 
 
@@ -126,6 +131,9 @@ class Receiver:
                         "lsb": demod.SSB(upper=False, in_rate=AM_RATE, offset_hz=AM_OFFSET)}
                        if self.audio is not None else {})
         self.wfm = self.demods.get("fm")
+        self.tones = tones_mod.ToneDetector() if self.wfm is not None else None   # CTCSS/DCS on narrowband FM
+        self.cleaner = cleaner_mod.Cleaner()                 # noise reduction and notch for AM and SSB
+        self.same = same_mod.SameDecoder() if self.wfm is not None else None      # NOAA weather alerts
         self.rds = rds_mod.RdsDecoder() if self.wfm is not None else None     # station name and text on FM
         if self.wfm is not None:
             self.wfm.rds = self.rds
@@ -358,6 +366,12 @@ class Receiver:
                     dm.tune(freq + AM_OFFSET + (want - coarse), freq)
                 else:
                     dm.tune(center, freq)
+                if self.tones is not None and (last is None or last[1:3] != (mode, freq)):
+                    self.tones.reset()                       # another channel: its tone is not this one's
+                if last is None or last[1] != mode:
+                    self.cleaner.reset()                     # another kind of signal: learn its noise again
+                    if self.same is not None:
+                        self.same.reset()
                 last = (center, mode, freq, rate)
             t0 = time.perf_counter()
             iq = spectrum.iq_from_bytes(raw)
@@ -368,6 +382,12 @@ class Receiver:
                 continue
             gate = self.squelch_db is None or dm.power_db >= self.squelch_db
             vol = 0.0 if self.muted else self.volume
+            if self.tones is not None and mode in TONE_MODES:
+                self.tones.feed(a)
+            if self.same is not None and mode == "wx":
+                self.same.feed(a)
+            if mode in CLEAN_MODES:
+                a = self.cleaner.process(a)
             rec = self.recorder
             if rec is not None and rec.active:               # saved at a fixed level, whatever the volume
                 rec.write(demod.to_pcm16(a, REC_LEVEL, gate))

@@ -17,7 +17,12 @@ def kind_of(freq):
         return "am"
     if 162_000_000 <= freq <= 163_000_000:
         return "wx"
+    if 462_000_000 <= freq <= 468_000_000:
+        return "gmrs"
     return "fm"
+
+
+GMRS_CH1 = 462_562_500            # simulated two-way radio: voice (1 kHz) with a 100.0 Hz CTCSS tone
 
 
 class SimDevice:
@@ -45,6 +50,14 @@ class SimDevice:
             z = (nbfm(-37_500.0, [(1000.0, 2400.0), (440.0, 1200.0)], 0.30)      # WX3
                  + nbfm(62_500.0, [(600.0, 3000.0)], 0.10)                       # WX7, weaker
                  + 0.25 + noise)                                                 # the dongle's DC offset
+        elif kind == "gmrs":                                    # GMRS channel 1, wherever the dongle is tuned
+            off = float(GMRS_CH1 - self.freq)
+            if abs(off) < self.rate / 2:
+                ph = 2 * np.pi * off * t + 2 * np.pi * 2500.0 / 1000.0 * np.sin(2 * np.pi * 1000.0 * t) \
+                    + 2 * np.pi * 500.0 / 100.0 * np.sin(2 * np.pi * 100.0 * t)
+                z = 0.3 * np.exp(1j * ph) + noise
+            else:
+                z = noise
         elif kind == "am":                                      # AM band
             def am(off, tones, amp):
                 env = 1.0 + sum(m * np.sin(2 * np.pi * f * t) for f, m in tones)
@@ -70,7 +83,7 @@ class SimDevice:
     def set_center_freq(self, hz):
         was = kind_of(self.freq)
         self.freq = int(hz)
-        if kind_of(self.freq) != was or not self.buf:            # only the band matters, not the exact frequency
+        if kind_of(self.freq) != was or not self.buf or was == "gmrs":   # only the band matters (GMRS: where CH1 is)
             self._build()
 
     def set_gain_auto(self): pass

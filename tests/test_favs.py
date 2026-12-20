@@ -17,7 +17,7 @@ import sdr_main  # noqa: E402
 from test_ui import run_app, state  # noqa: E402
 
 FAVS_BTN, CLOSE = "click:1015:75", "click:1138:128"
-SAVE_HERE, SCAN_FAVS, REMOVE = "click:753:128", "click:893:128", "click:1031:128"
+SAVE_HERE, SCAN_FAVS, PRIORITY, REMOVE = "click:633:128", "click:773:128", "click:903:128", "click:1023:128"
 FAV0, FAV1 = "click:171:187", "click:305:187"
 LOG_BTN, LOG0 = "click:942:302", "click:370:172"
 

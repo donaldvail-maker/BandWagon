@@ -24,6 +24,7 @@ import dongle
 import activity
 import receiver  # noqa: F401  (also gives the sample rate)
 import recorder
+import same
 import scanner
 import sdr_tier
 import spectrum
@@ -255,6 +256,9 @@ SW, SH = 1280, 720
 PX, PW = 50, 1180                 # plot left edge and width
 SY0, SY1 = 92, 322                # spectrum plot top and bottom
 WY0, WY1 = 352, 650               # waterfall top and bottom
+PRIO_EVERY = 3                 # while scanning, look at the priority channel this often (seconds)
+PRIO_LOOK = 0.5                # for this long (same band and mode)
+PRIO_LOOK_FAR = 1.2            # or this long (another band or mode: the dongle has to change more)
 FAV_MAX = 16                      # favourites (two rows of eight in their panel)
 FAV_NAME_MAX = 16
 LOG_SHOWN = 12                    # activity log entries in its panel
@@ -278,7 +282,7 @@ def load_state(path):
           "volume": 0.7, "muted": False, "squelch": None,
           "bands": {k: {"freq": b["freq"], "step": b["step"]} for k, b in BANDS.items()},
           "modes": {k: b["mode"] for k, b in BANDS.items() if "modes" in b}, "ham": "ham20", "sw": "sw31",
-          "favs": [], "autorec": True}
+          "favs": [], "autorec": True, "nr": False, "notch": False, "prio": None}
     try:
         with open(path) as f:
             st.update({k: v for k, v in json.load(f).items() if k in st})
@@ -330,6 +334,13 @@ def load_state(path):
                      "mode": (f.get("mode") if f.get("mode") in bm else BANDS[f["band"]]["mode"]) if bm else None})
     st["favs"] = favs[:FAV_MAX]
     st["autorec"] = bool(st["autorec"])
+    st["nr"], st["notch"] = bool(st["nr"]), bool(st["notch"])
+    p = st["prio"]                                  # the priority channel: one of the favourites
+    st["prio"] = None
+    if isinstance(p, dict):
+        for f in st["favs"]:
+            if f["band"] == p.get("band") and f["freq"] == p.get("freq"):
+                st["prio"] = {"band": f["band"], "freq": f["freq"], "mode": f["mode"]}
     return st
 
 
@@ -562,8 +573,16 @@ def main():
     rec_dir = os.path.join(data_dir, "recordings")
     rec = recorder.Recorder(rec_dir)
     rx.recorder = rec
+    rx.cleaner.nr, rx.cleaner.notch = st["nr"], st["notch"]
+    fav_prio = False                                # favourites panel: a click makes that one the priority channel
+    prio = None                                     # a look at the priority channel in progress (while scanning)
+    prio_next = [0.0]                               # when the next look is due
+    alert_shown = [None, None]                      # the alert header on screen, and the one closed
+    if os.environ.get("SDR_FAKE_ALERT") and rx.same is not None:   # tests: an alert as if just received
+        rx.same.alerts.insert(0, same.describe(os.environ["SDR_FAKE_ALERT"]))
     rec_manual = False                              # the recording now running was started with the Rec button
     rds_seen = [("", "")]                           # the RDS name and text last logged
+    tone_seen = [""]                                # the CTCSS/DCS last logged
 
     def say(text, seconds=8.0):
         note[0], note[1] = text, time.time() + seconds
@@ -670,7 +689,7 @@ def main():
 
     def fav_click(name):
         """A button in the favourites panel."""
-        nonlocal naming, fav_remove, dirty_at
+        nonlocal naming, fav_remove, fav_prio, dirty_at
         if name == "favsave":
             if len(st["favs"]) >= FAV_MAX:
                 say("Favourites are full (%d): remove one first" % FAV_MAX, 6.0)
@@ -680,16 +699,28 @@ def main():
             close_menu()
             start_favscan()
         elif name == "favdel":
-            fav_remove = not fav_remove
+            fav_remove, fav_prio = not fav_remove, False
+        elif name == "favprio":
+            fav_prio, fav_remove = not fav_prio, False
         elif name.startswith("fav-"):
             i = int(name[4:])
             if i >= len(st["favs"]):
                 return
+            f = st["favs"][i]
             if fav_remove:
                 stop_scan()
-                log("favourite removed", fav_label(st["favs"][i]))
+                log("favourite removed", fav_label(f))
+                if is_prio(f):
+                    st["prio"] = None
                 del st["favs"][i]
                 dirty_at = time.time()
+            elif fav_prio:
+                st["prio"] = None if is_prio(f) else {"band": f["band"], "freq": f["freq"], "mode": f["mode"]}
+                fav_prio = False
+                dirty_at = time.time()
+                say("Priority channel: %s - checked every %d s while scanning" % (fav_label(f), PRIO_EVERY)
+                    if st["prio"] else "No priority channel", 5.0)
+                log("priority", fav_label(f) if st["prio"] else "none")
             else:
                 f = st["favs"][i]
                 close_menu()
@@ -732,8 +763,61 @@ def main():
                                    step_text(freqs[1] - freqs[0]) if len(freqs) > 1 else "frequency"), 3600.0)
         log("scan start band", band, "freqs", len(freqs), "from", scan.freq)
 
+    def is_prio(f):
+        p = st["prio"]
+        return p is not None and f["band"] == p["band"] and f["freq"] == p["freq"]
+
+    def prio_due(now):
+        """While scanning: time to look at the priority channel? Then go there for a moment."""
+        nonlocal prio
+        p = st["prio"]
+        if p is None or prio is not None or (scan is None and favscan is None) or now < prio_next[0]:
+            return
+        prio_next[0] = now + PRIO_EVERY
+        if st["band"] == p["band"] and st["freq"] == p["freq"]:
+            return
+        far = p["band"] != st["band"] or (p["mode"] and p["mode"] != st["modes"].get(p["band"]))
+        prio = {"back": (st["band"], st["freq"], st["modes"].get(st["band"])), "busy": False, "last": 0.0,
+                "until": now + (PRIO_LOOK_FAR if far else PRIO_LOOK)}
+        go_to(p["band"], p["freq"], p["mode"], by_scan=True)
+
+    def prio_row(c, row):
+        """A spectrum row while looking at the priority channel: stay while it is busy, else go back to the scan."""
+        mode = rx_mode(st)
+        view = rx_view(st["band"])
+        here = abs(st["freq"] - c) <= receiver.WIDE_EDGE * rx.row_rate if view else \
+            c == receiver.center_for(mode, st["freq"])
+        if not here:
+            return
+        now = time.time()
+        off, half = SCAN_SHAPE.get(mode, (0, 5000))
+        lv = scanner.RowLevels(row, c, rx.row_rate).peak(st["freq"] + off, half)
+        stop_db = SCAN_STOP_DB.get(mode, scanner.STOP_DB)
+        if lv >= (stop_db - scanner.STOP_DB + scanner.HOLD_DB if prio["busy"] else stop_db):
+            if not prio["busy"]:
+                prio["busy"] = True
+                hit_start(lv)
+                say("Priority channel busy: %s (%+.0f dB) - back to the scan when it ends" %
+                    (readout_text(st["freq"], st["band"]), lv), 3600.0)
+                log("priority hold", st["band"], st["freq"], "%+.1f dB" % lv)
+            prio["last"] = now
+        elif (prio["busy"] and now - prio["last"] > scanner.HANG_S) or (not prio["busy"] and now >= prio["until"]):
+            prio_back(now)
+
+    def prio_back(now):
+        nonlocal prio
+        p, prio = prio, None
+        if p["busy"]:
+            hit_end()
+        go_to(*p["back"], by_scan=True)
+        prio_next[0] = now + PRIO_EVERY
+        if favscan is not None:
+            favscan.tuned(now)
+        say("Scanning...", 3600.0)
+
     def stop_scan():
-        nonlocal scan, favscan
+        nonlocal scan, favscan, prio
+        prio = None
         hit_end()
         if scan is not None or favscan is not None:
             scan = favscan = None
@@ -814,7 +898,7 @@ def main():
             for name, r in buttons.items():         # buttons work: any other click cannot retune by accident
                 if not r.collidepoint(pos):
                     continue
-                if menu == "favs" and (name.startswith("fav-") or name in ("favsave", "favscan", "favdel")):
+                if menu == "favs" and (name.startswith("fav-") or name in ("favsave", "favscan", "favdel", "favprio")):
                     if naming is None:
                         fav_click(name)
                     return True
@@ -850,6 +934,12 @@ def main():
                     start_auto()
                 elif name == "rec":
                     toggle_rec()
+                elif name in ("nr", "notch"):
+                    st[name] = not st[name]
+                    rx.cleaner.nr, rx.cleaner.notch = st["nr"], st["notch"]
+                    log(name, st[name])
+                elif name == "alert":
+                    alert_shown[1] = alert_shown[0]                # closed: stays closed until a new alert
                 elif name.startswith("mode-"):
                     set_band_mode(name[5:])
                 elif name == "vol-":
@@ -988,6 +1078,7 @@ def main():
                 log("dongle", event, dongles[0] if dongles else "")
             last_scan = time.time()
 
+        prio_due(time.time())
         for c, row in rx.take_rows():
             if c != center:                             # retuned: old picture is for another frequency
                 center = c
@@ -999,7 +1090,9 @@ def main():
             pygame.surfarray.blit_array(row_surf, pal[idx].reshape(PW, 1, 3))
             wf.scroll(0, 1)
             wf.blit(row_surf, (0, 0))
-            if scan is not None:
+            if prio is not None:
+                prio_row(c, row)
+            elif scan is not None:
                 scan_row(c, row)
             elif favscan is not None:
                 favscan_row(c, row)
@@ -1104,8 +1197,16 @@ def main():
             rds_seen[0] = (rx.rds.ps, rx.rds.rt)
             if any(rds_seen[0]):
                 log("rds", st["freq"], "pi %04X" % (rx.rds.pi or 0), repr(rx.rds.ps), repr(rx.rds.rt))
+        tone = rx.tones.code if rx.tones is not None and mode in receiver.TONE_MODES else ""
+        if tone != tone_seen[0]:
+            tone_seen[0] = tone
+            if tone:
+                log("tone", st["band"], st["freq"], tone)
         if rx.direct and rx.status == "receiving":                # not a V4: HF comes in by direct sampling
             scr.blit(f_mid.render("HF by direct sampling (HF input)", True, DIM), (PX + 12, SY1 - 28))
+        elif tone:                                                # the two-way radio's tone or code
+            scr.blit(f_mid.render(tone.replace("DCS ", "DCS D").replace(" Hz", " Hz tone"), True, (250, 230, 120)),
+                     (PX + 12, SY1 - 28))
         elif band == "fm" and rx.rds is not None and (rx.rds.ps or rx.rds.rt):     # RDS: the station's name and text
             name = rx.rds.ps or ""
             t = f_mid.render(name, True, (250, 230, 120))
@@ -1122,6 +1223,30 @@ def main():
         draw_button("log", (PX + PW - 318, SY1 - 34, 60, 28), "Log", on=menu == "log")
         draw_button("rec", (PX + PW - 410, SY1 - 34, 86, 28),
                     "REC %d s" % (time.time() - rec.started) if rec.active else "Rec", warn=rec.active)
+        if mode in receiver.CLEAN_MODES:                             # AM and SSB: noise reduction, notch
+            draw_button("nr", (PX + PW - 476, SY1 - 34, 60, 28), "NR", on=st["nr"])
+            draw_button("notch", (PX + PW - 562, SY1 - 34, 80, 28),
+                        "Notch %d" % len(rx.cleaner.notched) if st["notch"] and rx.cleaner.notched else "Notch",
+                        on=st["notch"])
+        al = rx.same.latest if rx.same is not None else None         # a NOAA weather alert: a banner
+        if al is not None:
+            if al["header"] != alert_shown[0]:
+                alert_shown[0] = al["header"]
+                log("ALERT", al["event"], al["event_name"], al["org"], " ".join(al["areas"]), al["header"])
+            ends = al["received"] + 3600 * al["hours"] + 60 * al["minutes"]
+            if alert_shown[1] != al["header"] and time.time() < ends:
+                colour = (150, 40, 40) if al["warning"] else (60, 70, 90) if al["test"] else (150, 110, 30)
+                wide = len(BANDS[band].get("modes", ())) <= 1                # no mode buttons on the right
+                r = pygame.Rect(PX + 6, SY0 + 4, PW - 12 if wide else PW - 300, 40)
+                buttons["alert"] = r
+                pygame.draw.rect(scr, colour, r, border_radius=6)
+                txt = "%s %s  -  %s from %s UTC  -  %d area%s  (%s)  -  tap to close" % (
+                    "TEST:" if al["test"] else "ALERT:", al["event_name"].upper(),
+                    ("%d h %02d min" % (al["hours"], al["minutes"])) if al["hours"] else "%d min" % al["minutes"],
+                    al["hhmm"][:2] + ":" + al["hhmm"][2:], len(al["areas"]), "" if len(al["areas"]) == 1 else "s",
+                    "NWS" if al["org"] == "WXR" else al["org_name"])
+                t = f_mid.render(txt, True, (255, 255, 255))
+                scr.blit(t, (r.x + 12, r.y + 9), pygame.Rect(0, 0, r.width - 24, t.get_height()))
         if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
@@ -1184,13 +1309,15 @@ def main():
             r0 = HAM_PANEL.right - 112
             draw_button("favdel", (r0 - 120, HAM_PANEL.y + 10, 110, 32), "Removing" if fav_remove else "Remove",
                         warn=fav_remove)
-            draw_button("favscan", (r0 - 260, HAM_PANEL.y + 10, 130, 32), "Scan favs")
-            draw_button("favsave", (r0 - 400, HAM_PANEL.y + 10, 130, 32), "Save here", on=naming is not None)
+            draw_button("favprio", (r0 - 240, HAM_PANEL.y + 10, 110, 32), "Pick one" if fav_prio else "Priority",
+                        warn=fav_prio)
+            draw_button("favscan", (r0 - 380, HAM_PANEL.y + 10, 130, 32), "Scan favs")
+            draw_button("favsave", (r0 - 520, HAM_PANEL.y + 10, 130, 32), "Save here", on=naming is not None)
             for i, f in enumerate(st["favs"]):
                 bx = HAM_PANEL.x + 29 + (i % 8) * 134
                 by = HAM_PANEL.y + 60 + (i // 8) * 92
-                draw_button("fav-%d" % i, (bx, by, 124, 50), fav_label(f), font=f_sm, warn=fav_remove,
-                            on=f["band"] == band and f["freq"] == st["freq"])
+                draw_button("fav-%d" % i, (bx, by, 124, 50), ("P  " if is_prio(f) else "") + fav_label(f), font=f_sm,
+                            warn=fav_remove or fav_prio, on=f["band"] == band and f["freq"] == st["freq"])
                 sub = "%s %s" % (BANDS[f["band"]]["label"], ("%.4f" % (f["freq"] / 1e6)).rstrip("0").rstrip("."))
                 t = f_sm.render(sub, True, DIM)
                 scr.blit(t, (bx + 62 - t.get_width() // 2, by + 56), pygame.Rect(0, 0, 130, t.get_height()))
