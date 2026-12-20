@@ -9,6 +9,9 @@ import time
 import wave
 
 RATE = 48000
+# The sound card's own buffer: a little more than the 0.12 s it had, so a moment's delay in the app (drawing the
+# screen) never lets it run dry. 0.2 s measured gap-free over 90 s on a Pi 400 with the whole app; 0.3 s for margin.
+BUFFER_US = "300000"
 
 
 def log(*a):
@@ -53,7 +56,7 @@ class AplaySink:
     def __init__(self, device):
         self.name = device
         self.p = subprocess.Popen(["aplay", "-q", "-t", "raw", "-f", "S16_LE", "-r", str(RATE), "-c", "1",
-                                   "-B", "120000", "-D", device],
+                                   "-B", BUFFER_US, "-D", device],
                                   stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(0.35)                                            # a device that cannot open exits at once
         if self.p.poll() is not None:
