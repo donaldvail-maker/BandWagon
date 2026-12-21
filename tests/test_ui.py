@@ -74,9 +74,9 @@ class ButtonTests(unittest.TestCase):
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "wx")                                   # remembered, then the next one
-            r = run_app("b b b b", d, seconds=8)
+            r = run_app("b b b b b", d, seconds=8)
             self.assertEqual(r.returncode, 0)
-            self.assertEqual(state(d)["band"], "ham20")                                # CB, GMRS, MURS, the last ham band
+            self.assertEqual(state(d)["band"], "ham20")                # CB, GMRS, MURS, EMRG, the last ham band
             r = run_app("b", d, seconds=6)
             self.assertEqual(r.returncode, 0)
             self.assertEqual(state(d)["band"], "sw31")                                 # then the last shortwave band

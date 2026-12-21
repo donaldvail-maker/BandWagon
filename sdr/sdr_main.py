@@ -44,7 +44,7 @@ BANDS = {
     "am": {"label": "AM", "lo": 540_000, "hi": 1_700_000, "freq": 1_010_000, "step": 10000, "grid": None},
     "wx": {"label": "WX", "lo": 162_375_000, "hi": 162_600_000, "freq": 162_550_000, "step": 1000, "grid": None},
     "cb": {"label": "CB", "lo": 26_960_000, "hi": 27_410_000, "freq": 27_185_000, "step": 10000, "grid": None,
-           "modes": ("am", "cbfm"), "mode": "am"},
+           "modes": ("am", "cbfm", "usb", "lsb"), "mode": "am"},
     # FRS / GMRS: the 22 shared channels (1-7 and 15-22 at 462 MHz, 8-14 at 467 MHz) and the GMRS repeater inputs
     # 15R-22R (467.550-467.725 MHz); MURS: its 5 channels. Narrowband FM on all of them.
     "gmrs": {"label": "GMRS", "lo": 462_550_000, "hi": 467_725_000, "freq": 462_562_500, "step": 12500, "grid": None,
@@ -60,6 +60,24 @@ BANDS = {
              "modes": ("ism",), "mode": "ism",
              "segments": [(315_000_000, 315_000_000), (433_920_000, 433_920_000), (915_000_000, 915_000_000)]},
 }
+# US emergency and calling channels: name, frequency, mode. The EMRG band is only these: tuning goes from one to the
+# next (nothing in between), each in its own mode, and scanning goes through them.
+EMERG_CHANNELS = [
+    ("CB 9", 27_065_000, "am"),             # CB emergency channel
+    ("AIRCRAFT", 121_500_000, "am"),        # aviation emergency (guard)
+    ("HAM 2M", 146_520_000, "nfm"),         # ham 2 m national simplex calling
+    ("SAR", 155_160_000, "nfm"),            # search and rescue
+    ("VCALL10", 155_752_500, "nfm"),        # national interoperability calling, VHF
+    ("MARINE 16", 156_800_000, "nfm"),      # marine distress, safety and calling
+    ("MILITARY", 243_000_000, "am"),        # military aviation emergency (guard)
+    ("HAM 70CM", 446_000_000, "nfm"),       # ham 70 cm national simplex calling
+    ("UCALL40", 453_212_500, "nfm"),        # national interoperability calling, UHF
+    ("FRS 20", 462_675_000, "nfm"),         # FRS / GMRS 20, the common emergency channel
+    ("8CALL90", 851_012_500, "nfm"),        # national interoperability calling, 800 MHz
+]
+EMERG_FREQS = [f for _, f, _ in EMERG_CHANNELS]
+BANDS["emerg"] = {"label": "EMRG", "lo": EMERG_FREQS[0], "hi": EMERG_FREQS[-1], "freq": 156_800_000, "step": 25000,
+                  "grid": None, "segments": [(f, f) for f in EMERG_FREQS]}
 SENSOR_CHANNELS = [315_000_000, 433_920_000, 915_000_000]
 SENSOR_NAMES = ["315", "433.92", "915"]
 GMRS_CHANNELS = [462_562_500 + 25_000 * i for i in range(7)] + [467_562_500 + 25_000 * i for i in range(7)] + \
@@ -114,8 +132,8 @@ for _k, _lab, _lo, _hi, _f, _m, _s in SW_BANDS:
                  "mode": _m, "group": "sw"}
 # the band buttons that open a menu: name, menu title, the bands in it, the one used when nothing was saved
 GROUPS = {"ham": ("Ham bands (US)", HAM_BANDS, "ham20"), "sw": ("Shortwave broadcast bands", SW_BANDS, "sw31")}
-BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "ham", "sw", "aprs", "sens"]   # the B key goes round in this
-# order (ham / sw: the last one used)
+BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "emerg", "ham", "sw", "aprs", "sens"]   # the B key goes round in
+# this order (ham / sw: the last one used)
 MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB", "ism": "Data"}
 DATA_BANDS = ("aprs", "sens")      # these show what they decode in place of the waterfall
 DATA_ROWS = 11
@@ -163,7 +181,9 @@ def limits(band):
 
 
 def band_edges(band):
-    """The band's official edges (drawn dashed)."""
+    """The band's official edges (drawn dashed). None on the emergency channels (each is its own "band")."""
+    if band == "emerg":
+        return []
     b = BANDS[band]
     return [e for seg in (b.get("segments") or [(b["lo"], b["hi"])]) for e in seg]
 
@@ -174,9 +194,36 @@ def rx_view(band):
 
 
 def rx_mode(st, band=None):
-    """The receiver mode for a band: its chosen mode where it has a choice, else fm, am or wx."""
+    """The receiver mode for a band: its chosen mode where it has a choice, the channel's own on the emergency
+    channels, else fm, am or wx."""
     band = band or st["band"]
+    if band == "emerg":
+        f = st["freq"] if band == st["band"] else st["bands"]["emerg"]["freq"]
+        return min(EMERG_CHANNELS, key=lambda c: abs(c[1] - f))[2]
     return st["modes"][band] if "modes" in BANDS[band] else band
+
+
+def group_next(band, hz, cur):
+    """Ham and shortwave: tuning past a band's end goes on into the next band of the group (the gap between them
+    skipped), and a frequency inside another band of the group goes there. Returns (band, frequency), or None to stay
+    in this band. Only when already at the end: a step that crosses it stops at the end first."""
+    grp = BANDS.get(band, {}).get("group")
+    if grp not in GROUPS or band == "swall":
+        return None
+    lo, hi = limits(band)
+    if lo <= hz <= hi:
+        return None
+    keys = [k for k, *_ in GROUPS[grp][1] if k != "swall"]
+    for k in keys:
+        l, h = limits(k)
+        if k != band and l <= hz <= h:
+            return k, hz
+    i = keys.index(band)
+    if hz > hi and cur >= hi and i + 1 < len(keys):
+        return keys[i + 1], limits(keys[i + 1])[0]
+    if hz < lo and cur <= lo and i > 0:
+        return keys[i - 1], limits(keys[i - 1])[1]
+    return None
 # the scanner: the smallest step it uses per mode (a finer tuning step is kept for tuning, not for scanning), and the
 # part of the spectrum a station fills, (offset from the tuned frequency, half width), Hz
 SCAN_STEP_MIN = {"fm": 100_000, "am": 1000, "nfm": 5000, "cbfm": 5000, "usb": 1000, "lsb": 1000, "wx": 5000,
@@ -264,9 +311,21 @@ def auto_target(f, mode):
 def snap(hz, band, toward=0):
     """Clamp a frequency into the band and, where the band has a channel grid, onto the nearest channel. A frequency
     in the gap between two stretches (MURS) jumps to the next stretch in the direction it was tuned (toward > 0: up),
-    landing on that stretch's official edge (MURS: channel 4 going up, channel 3 going down); else the nearer one."""
+    landing on that stretch's official edge (MURS: channel 4 going up, channel 3 going down); else the nearer one.
+    Emergency channels: only the channels. A frequency on (within 5 kHz of) another channel is that channel; else
+    tuning goes to the next channel in its direction; with no direction, the nearest."""
     b = BANDS[band]
     hz = int(round(hz))
+    if band == "emerg":
+        cur = hz - int(round(toward))
+        on = [f for f in EMERG_FREQS if abs(f - hz) <= 5000 and f != cur]
+        if on:
+            return on[0]
+        if toward > 0:
+            return next((f for f in EMERG_FREQS if f > cur), EMERG_FREQS[-1])
+        if toward < 0:
+            return next((f for f in reversed(EMERG_FREQS) if f < cur), EMERG_FREQS[0])
+        return min(EMERG_FREQS, key=lambda f: abs(f - hz))
     if b["grid"]:
         hz = int(round(hz / b["grid"])) * b["grid"]
     segs = segments(band)
@@ -430,6 +489,8 @@ def channel_labels(band):
         return [("WX%d" % (i + 1), f) for i, f in enumerate(WX_CHANNELS)]
     if band == "sens":
         return list(zip(SENSOR_NAMES, SENSOR_CHANNELS))
+    if band == "emerg":
+        return [(n, f) for n, f, _ in EMERG_CHANNELS]
     nums = {"cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS}.get(band, [])
     out = [("%d" % (i + 1), f) for i, f in enumerate(nums)]
     if band == "gmrs":
@@ -447,11 +508,14 @@ def readout_text(hz, band):
         name = next((n for n, f in channel_labels(band) if abs(hz - f) < 1), None)
         fmt = "%.4f MHz" if band == "gmrs" else "%.3f MHz"
         return "CH%s  %s" % (name, fmt % (hz / 1e6)) if name else fmt_mhz(hz) + " MHz"
+    if band == "emerg":
+        name = next((n for n, f in channel_labels(band) if abs(hz - f) < 1), None)
+        return ("%s  " % name if name else "") + "%.4f MHz" % (hz / 1e6)
     return freq_text(hz, band == "am")
 
 
 CHANNEL_TYPING = {"wx": WX_CHANNELS, "cb": CB_CHANNELS, "gmrs": GMRS_CHANNELS, "murs": MURS_CHANNELS,
-                  "sens": SENSOR_CHANNELS}
+                  "sens": SENSOR_CHANNELS, "emerg": EMERG_FREQS}
 
 
 def parse_typed(text, band):
@@ -469,6 +533,7 @@ def parse_typed(text, band):
 
 TYPE_PROMPT = {"fm": "MHz", "am": "kHz", "wx": "channel 1-7 or MHz", "cb": "channel 1-40 or MHz",
                "gmrs": "channel 1-22 or MHz", "murs": "channel 1-5 or MHz",
+               "emerg": "channel 1-%d or MHz" % len(EMERG_CHANNELS),
                "sens": "1 = 315, 2 = 433.92, 3 = 915, or MHz"}   # else MHz
 
 
@@ -602,11 +667,18 @@ def main():
         nonlocal dirty_at
         if not by_scan:
             stop_scan()                                                # tuning by hand ends a scan
+            nxt = group_next(st["band"], hz, st["freq"])               # ham / SW: on into the next band
+            if nxt is not None:
+                switch_band(nxt[0], freq=nxt[1])
+                return
         st["freq"] = snap(hz, st["band"], hz - st["freq"])            # inside the band, on a channel where it has them
-        rx.set_freq(st["freq"])
+        if st["band"] == "emerg":
+            rx.set_mode(rx_mode(st), st["freq"])                       # each emergency channel has its own mode
+        else:
+            rx.set_freq(st["freq"])
         dirty_at = time.time()
 
-    def switch_band(name, by_scan=False):
+    def switch_band(name, by_scan=False, freq=None):
         nonlocal dirty_at, entering
         if name == st["band"] or name not in BANDS:
             return
@@ -618,6 +690,8 @@ def main():
             st[group_of(name)] = name                                 # the B key comes back to this ham / SW band
         mem = st["bands"][name]
         st["freq"], st["step"] = mem["freq"], mem["step"]
+        if freq is not None:                                          # tuned on into it: at its edge
+            st["freq"] = snap(freq, name)
         entering = None
         rx.set_mode(rx_mode(st), st["freq"], view=rx_view(name))     # mode, frequency and view change together
         log("band", name, "freq", st["freq"], "mode", rx_mode(st))
@@ -1057,7 +1131,7 @@ def main():
                 elif name == "sq+":
                     squelch_step(1)
                 elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs", "band-aprs",
-                              "band-sens"):
+                              "band-sens", "band-emerg"):
                     switch_band(name[5:])
                 elif name.startswith("sfreq-"):                   # sensor band: 315 / 433.92 / 915
                     retune(SENSOR_CHANNELS[int(name[6:])])
@@ -1276,6 +1350,7 @@ def main():
         draw_button("band-ham", (bc[3], 33, 58, 26), "HAM", on=ham or menu == "ham")
         draw_button("band-favs", (bc[0], 62, 58, 26), "FAVS", on=menu == "favs" or favscan is not None)
         draw_button("band-gmrs", (bc[1], 62, 58, 26), "GMRS", on=band == "gmrs")
+        draw_button("band-emerg", (bc[2], 62, 58, 26), "EMRG", on=band == "emerg")
         draw_button("band-murs", (bc[3], 62, 58, 26), "MURS", on=band == "murs")
 
         pygame.draw.rect(scr, (8, 10, 16), (PX, SY0, PW, SY1 - SY0))
@@ -1327,7 +1402,7 @@ def main():
                 y = SY0 + (82 if name.endswith("R") or (band == "gmrs" and int(name) >= 15) else 64)
                 scr.blit(lab, (x - lab.get_width() / 2, y))         # GMRS: 12.5 kHz apart, so two rows
         offv = [(n, hz) for n, hz in channel_labels(band) if not PX + 10 <= PX + (hz - f0) / vr * PW <= PX + PW - 10]
-        if offv and band != "wx":                                    # channels outside the view (MURS 4-5 sit 2.7
+        if offv and band not in ("wx", "emerg"):                     # channels outside the view (MURS 4-5 sit 2.7
             below = [n for n, hz in offv if hz < f0]                 # MHz above 1-3) are named at that edge
             above = [n for n, hz in offv if hz >= f0]
             for names, left in ((below, True), (above, False)):
@@ -1419,7 +1494,7 @@ def main():
                     "NWS" if al["org"] == "WXR" else al["org_name"])
                 t = f_mid.render(txt, True, (255, 255, 255))
                 scr.blit(t, (r.x + 12, r.y + 9), pygame.Rect(0, 0, r.width - 24, t.get_height()))
-        if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM
+        if len(BANDS[band].get("modes", ())) > 1:                    # ham: USB LSB AM FM; CB: AM FM USB LSB
             ms = BANDS[band]["modes"]
             x = PX + PW - 6 - (len(ms) * 62 + (len(ms) - 1) * 6)
             if grp:

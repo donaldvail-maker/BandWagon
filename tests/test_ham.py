@@ -180,7 +180,7 @@ class BandTableTests(unittest.TestCase):
         self.assertEqual((ch[0], ch[18], ch[22], ch[39]), (26_965_000, 27_185_000, 27_255_000, 27_405_000))
         b = sdr_main.BANDS["cb"]
         self.assertTrue(all(b["lo"] < f < b["hi"] for f in ch))
-        self.assertEqual((b["modes"], b["mode"]), (("am", "cbfm"), "am"))
+        self.assertEqual((b["modes"], b["mode"]), (("am", "cbfm", "usb", "lsb"), "am"))
         self.assertEqual(sdr_main.readout_text(27_185_000, "cb"), "CH19  27.185 MHz")
         self.assertEqual(sdr_main.readout_text(27_186_000, "cb"), "27.186000 MHz")
         self.assertEqual(sdr_main.parse_typed("19", "cb"), 27_185_000)
@@ -216,7 +216,7 @@ def btn(x, y):
 CB_BTN, HAM_BTN, FM_BTN = btn(1099, 46), btn(1183, 46), btn(1099, 17)
 HAM20, HAM2, CLOSE = btn(841, 187), btn(573, 279), btn(1138, 128)          # in the ham band menu
 USB_BTN, LSB_BTN = btn(989, 112), btn(1057, 112)                          # ham mode buttons (USB LSB AM FM)
-CB_AM, CB_FM = btn(1125, 112), btn(1193, 112)                              # CB mode buttons (AM FM)
+CB_AM, CB_FM = btn(989, 112), btn(1057, 112)                               # CB mode buttons (AM FM USB LSB)
 
 
 class HamUiTests(unittest.TestCase):
