@@ -60,9 +60,10 @@ BANDS = {
              "modes": ("ism",), "mode": "ism",
              "segments": [(315_000_000, 315_000_000), (433_920_000, 433_920_000), (915_000_000, 915_000_000)]},
 }
-# US emergency and calling channels: name, frequency, mode. The EMRG band is only these: around each one tuning is
-# free (25 kHz either side), past that it goes on to the next channel (nothing in between); each channel has its own
-# mode, and scanning goes through them.
+# US emergency and calling channels: name, frequency, mode. The EMRG band is only these: a row of buttons picks the
+# channel; around it tuning is free (clicks, arrows, wheel; EMERG_WINDOW either side, the whole view) and never jumps
+# to another channel. Each channel has its own mode; scanning goes through them.
+EMERG_WINDOW = 100_000
 EMERG_CHANNELS = [
     ("CB 9", 27_065_000, "am"),             # CB emergency channel
     ("AIRCRAFT", 121_500_000, "am"),        # aviation emergency (guard)
@@ -170,7 +171,7 @@ def segments(band):
     b = BANDS[band]
     out = []
     for lo, hi in b.get("segments") or [(b["lo"], b["hi"])]:
-        m = 0 if band == "wx" else max(int((hi - lo) * MARGIN), MARGIN_MIN)
+        m = 0 if band == "wx" else EMERG_WINDOW if band == "emerg" else max(int((hi - lo) * MARGIN), MARGIN_MIN)
         out.append((max(lo - m, FMIN), min(hi + m, FMAX)))
     return out
 
@@ -200,8 +201,13 @@ def rx_mode(st, band=None):
     band = band or st["band"]
     if band == "emerg":
         f = st["freq"] if band == st["band"] else st["bands"]["emerg"]["freq"]
-        return min(EMERG_CHANNELS, key=lambda c: abs(c[1] - f))[2]
+        return EMERG_CHANNELS[EMERG_FREQS.index(emerg_channel(f))][2]
     return st["modes"][band] if "modes" in BANDS[band] else band
+
+
+def emerg_channel(hz):
+    """The emergency channel a frequency belongs to: the nearest one."""
+    return min(EMERG_FREQS, key=lambda f: abs(f - hz))
 
 
 def group_next(band, hz, cur):
@@ -313,10 +319,15 @@ def snap(hz, band, toward=0):
     """Clamp a frequency into the band and, where the band has a channel grid, onto the nearest channel. A frequency
     in the gap between two stretches (MURS) jumps to the next stretch in the direction it was tuned (toward > 0: up),
     landing on that stretch's official edge (MURS: channel 4 going up, channel 3 going down); else the nearer one.
-    Emergency channels: each channel is a stretch of its own (25 kHz either side, tuned freely), so tuning past one
-    lands on the next channel."""
+    Emergency channels: a frequency near a channel (EMERG_WINDOW) stays as it is; anything else stays near the
+    channel it was tuned from (never a jump to another channel)."""
     b = BANDS[band]
     hz = int(round(hz))
+    if band == "emerg":
+        if any(abs(hz - f) <= EMERG_WINDOW for f in EMERG_FREQS):
+            return hz
+        ch = emerg_channel(hz - int(round(toward)))
+        return min(max(hz, ch - EMERG_WINDOW), ch + EMERG_WINDOW)
     if b["grid"]:
         hz = int(round(hz / b["grid"])) * b["grid"]
     segs = segments(band)
@@ -500,8 +511,8 @@ def readout_text(hz, band):
         fmt = "%.4f MHz" if band == "gmrs" else "%.3f MHz"
         return "CH%s  %s" % (name, fmt % (hz / 1e6)) if name else fmt_mhz(hz) + " MHz"
     if band == "emerg":
-        name = next((n for n, f in channel_labels(band) if abs(hz - f) < 1), None)
-        return ("%s  " % name if name else "") + "%.4f MHz" % (hz / 1e6)
+        name = EMERG_CHANNELS[EMERG_FREQS.index(emerg_channel(hz))][0]
+        return "%s  %.4f MHz" % (name, hz / 1e6)
     return freq_text(hz, band == "am")
 
 
@@ -1124,6 +1135,9 @@ def main():
                 elif name in ("band-am", "band-fm", "band-wx", "band-cb", "band-gmrs", "band-murs", "band-aprs",
                               "band-sens", "band-emerg"):
                     switch_band(name[5:])
+                elif name.startswith("echan-"):                   # an emergency channel button
+                    retune(EMERG_FREQS[int(name[6:])])
+                    log("emergency channel", EMERG_CHANNELS[int(name[6:])][0], st["freq"], rx_mode(st))
                 elif name.startswith("sfreq-"):                   # sensor band: 315 / 433.92 / 915
                     retune(SENSOR_CHANNELS[int(name[6:])])
                     log("sensors on", st["freq"])
@@ -1494,6 +1508,10 @@ def main():
             for m in ms:
                 draw_button("mode-" + m, (x, SY0 + 6, 62, 28), MODE_LABEL[m], on=m == mode)
                 x += 68
+        if band == "emerg":                                          # the emergency channels, one click each
+            here = emerg_channel(st["freq"])
+            for i, (nm, f, _) in enumerate(EMERG_CHANNELS):
+                draw_button("echan-%d" % i, (PX + 6 + i * 106, SY0 + 6, 100, 28), nm, on=f == here, font=f_sm)
         if band == "sens":                                           # the three sensor frequencies, one click each
             x = PX + PW - 6 - (3 * 86 + 2 * 6)
             for i, nm in enumerate(SENSOR_NAMES):
