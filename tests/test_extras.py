@@ -15,7 +15,7 @@ import sdr_main  # noqa: E402
 from test_favs import FAVS_BTN, FAV0, FAV1, PRIORITY as PRIO_BTN, REMOVE  # noqa: E402
 from test_ui import run_app, state  # noqa: E402
 
-NR_BTN, NOTCH_BTN = "click:784:302", "click:708:302"
+NR_BTN, NOTCH_BTN = "click:784:376", "click:708:376"
 ALERT = "click:300:116"
 TOR = "ZCZC-WXR-TOR-039173-039051+0030-3541614-KCLE/NWS-"
 

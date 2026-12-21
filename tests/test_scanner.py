@@ -17,7 +17,7 @@ import sdr_main  # noqa: E402
 from test_ui import run_app, state  # noqa: E402
 
 N, RATE = 1024, 240_000
-SCAN_BTN = "click:1043:302"
+SCAN_BTN = "click:1043:376"
 
 
 def row(center, rate=RATE, signals=(), seed=0, width=3000, db=-30.0, skirt=None):

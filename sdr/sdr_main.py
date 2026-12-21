@@ -138,7 +138,7 @@ BAND_ORDER = ["fm", "am", "wx", "cb", "gmrs", "murs", "emerg", "ham", "sw", "apr
 # this order (ham / sw: the last one used)
 MODE_LABEL = {"am": "AM", "nfm": "FM", "cbfm": "FM", "usb": "USB", "lsb": "LSB", "ism": "Data"}
 DATA_BANDS = ("aprs", "sens")      # these show what they decode in place of the waterfall
-DATA_ROWS = 11
+DATA_ROWS = 7                      # as many as fit the waterfall area
 # the part of the view a mode listens to, Hz from the tuned frequency (drawn as two dim lines)
 EDGES = {"am": (-5000, 5000), "wx": (-8500, 8500), "nfm": (-8000, 8000), "cbfm": (-5000, 5000),
          "usb": (0, 2700), "lsb": (-2700, 0)}
@@ -347,8 +347,8 @@ GAINS = [0.0, 0.9, 1.4, 2.7, 3.7, 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 
 BG, FG, DIM, GOOD, WARN = (12, 16, 24), (225, 232, 245), (130, 142, 165), (110, 220, 140), (240, 170, 90)
 SW, SH = 1280, 720
 PX, PW = 50, 1180                 # plot left edge and width
-SY0, SY1 = 92, 322                # spectrum plot top and bottom
-WY0, WY1 = 352, 650               # waterfall top and bottom
+SY0, SY1 = 92, 396                # spectrum plot top and bottom
+WY0, WY1 = 426, 650               # waterfall top and bottom (a quarter shorter than it was, the spectrum taller)
 PRIO_EVERY = 3                 # while scanning, look at the priority channel this often (seconds)
 PRIO_LOOK = 0.5                # for this long (same band and mode)
 PRIO_LOOK_FAR = 1.2            # or this long (another band or mode: the dongle has to change more)

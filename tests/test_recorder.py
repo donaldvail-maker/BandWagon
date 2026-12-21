@@ -18,7 +18,7 @@ import recorder  # noqa: E402
 from test_favs import FAVS_BTN, SCAN_FAVS, LOG_BTN  # noqa: E402
 from test_ui import run_app, state  # noqa: E402
 
-REC_BTN = "click:863:302"
+REC_BTN = "click:863:376"
 LOG_AUTO = "click:975:128"
 PLAY0 = "click:631:172"
 
