@@ -60,8 +60,9 @@ BANDS = {
              "modes": ("ism",), "mode": "ism",
              "segments": [(315_000_000, 315_000_000), (433_920_000, 433_920_000), (915_000_000, 915_000_000)]},
 }
-# US emergency and calling channels: name, frequency, mode. The EMRG band is only these: tuning goes from one to the
-# next (nothing in between), each in its own mode, and scanning goes through them.
+# US emergency and calling channels: name, frequency, mode. The EMRG band is only these: around each one tuning is
+# free (25 kHz either side), past that it goes on to the next channel (nothing in between); each channel has its own
+# mode, and scanning goes through them.
 EMERG_CHANNELS = [
     ("CB 9", 27_065_000, "am"),             # CB emergency channel
     ("AIRCRAFT", 121_500_000, "am"),        # aviation emergency (guard)
@@ -76,7 +77,7 @@ EMERG_CHANNELS = [
     ("8CALL90", 851_012_500, "nfm"),        # national interoperability calling, 800 MHz
 ]
 EMERG_FREQS = [f for _, f, _ in EMERG_CHANNELS]
-BANDS["emerg"] = {"label": "EMRG", "lo": EMERG_FREQS[0], "hi": EMERG_FREQS[-1], "freq": 156_800_000, "step": 25000,
+BANDS["emerg"] = {"label": "EMRG", "lo": EMERG_FREQS[0], "hi": EMERG_FREQS[-1], "freq": 156_800_000, "step": 5000,
                   "grid": None, "segments": [(f, f) for f in EMERG_FREQS]}
 SENSOR_CHANNELS = [315_000_000, 433_920_000, 915_000_000]
 SENSOR_NAMES = ["315", "433.92", "915"]
@@ -312,20 +313,10 @@ def snap(hz, band, toward=0):
     """Clamp a frequency into the band and, where the band has a channel grid, onto the nearest channel. A frequency
     in the gap between two stretches (MURS) jumps to the next stretch in the direction it was tuned (toward > 0: up),
     landing on that stretch's official edge (MURS: channel 4 going up, channel 3 going down); else the nearer one.
-    Emergency channels: only the channels. A frequency on (within 5 kHz of) another channel is that channel; else
-    tuning goes to the next channel in its direction; with no direction, the nearest."""
+    Emergency channels: each channel is a stretch of its own (25 kHz either side, tuned freely), so tuning past one
+    lands on the next channel."""
     b = BANDS[band]
     hz = int(round(hz))
-    if band == "emerg":
-        cur = hz - int(round(toward))
-        on = [f for f in EMERG_FREQS if abs(f - hz) <= 5000 and f != cur]
-        if on:
-            return on[0]
-        if toward > 0:
-            return next((f for f in EMERG_FREQS if f > cur), EMERG_FREQS[-1])
-        if toward < 0:
-            return next((f for f in reversed(EMERG_FREQS) if f < cur), EMERG_FREQS[0])
-        return min(EMERG_FREQS, key=lambda f: abs(f - hz))
     if b["grid"]:
         hz = int(round(hz / b["grid"])) * b["grid"]
     segs = segments(band)

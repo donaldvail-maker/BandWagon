@@ -25,13 +25,14 @@ class CbTests(unittest.TestCase):
 
 
 class EmergTests(unittest.TestCase):
-    def test_tuning_goes_channel_to_channel(self):
+    def test_fine_tuning_around_a_channel_then_on_to_the_next(self):
         f = CH["MARINE 16"]
-        self.assertEqual(m.snap(f + 1000, "emerg", 1000), CH["MILITARY"])
-        self.assertEqual(m.snap(f + 1, "emerg", 1), CH["MILITARY"])           # even a 1 Hz step
-        self.assertEqual(m.snap(f - 25000, "emerg", -25000), CH["VCALL10"])
-        self.assertEqual(m.snap(CH["8CALL90"] + 1000, "emerg", 1000), CH["8CALL90"])   # stays at the last one
-        self.assertEqual(m.snap(CH["CB 9"] - 1000, "emerg", -1000), CH["CB 9"])
+        self.assertEqual(m.snap(f + 1000, "emerg", 1000), f + 1000)             # free tuning near the channel
+        self.assertEqual(m.snap(f - 12500, "emerg", -12500), f - 12500)
+        self.assertEqual(m.snap(f + 26000, "emerg", 1000), CH["MILITARY"])     # past its 25 kHz: the next channel
+        self.assertEqual(m.snap(f - 26000, "emerg", -1000), CH["VCALL10"])
+        self.assertEqual(m.snap(CH["8CALL90"] + 30000, "emerg", 5000), CH["8CALL90"] + 25000)   # the last one's end
+        self.assertEqual(m.snap(CH["CB 9"] - 30000, "emerg", -5000), CH["CB 9"] - 25000)
 
     def test_typed_frequency_lands_on_its_channel(self):
         self.assertEqual(m.snap(121_500_000, "emerg", 121_500_000 - CH["MARINE 16"]), CH["AIRCRAFT"])
@@ -58,7 +59,7 @@ class EmergTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout[-600:] + r.stderr[-600:])
             st = state(d)
             self.assertEqual(st["band"], "emerg")
-            self.assertEqual(st["freq"], CH["MILITARY"])                       # from MARINE 16, the next one up
+            self.assertEqual(st["freq"], CH["MARINE 16"] + 5000)               # one 5 kHz step from MARINE 16
 
 
 class ChainTests(unittest.TestCase):
